@@ -153,6 +153,22 @@ Lyrico 1.9.0 的插件设置页（Miuix / Salt 两种 UI 都一样）**没有自
 - 配置了 Cookie 后打一条 `QQ session cookie uin=01*** key=lenNN cookieLen=NNN ready|incomplete`（只摘要，不打印凭据），能直接看出是没传进来、缺 `qm_keyst`，还是解析好了。
 - 刷新失败/异常从 debug 提为 warn：`session refresh failed code=…` / `session refresh error: …`，日志导出里可见。
 
+### v0.6.18 路线顺序按压测结果调整
+
+每条路线 300 次（带 Cookie、并发 6）的结果：
+
+| 路线 | 成功 | p50 | 结论 |
+| --- | --- | --- | --- |
+| desktop-signed | 300/300 | 451ms | 最快最稳 → 主路线 |
+| desktop-ag1 | 300/300 | 541ms | JS 端 AES-GCM 有开销 → 次选 |
+| web | 294/300（6×HTTP500） | 423ms | 之前误判为死路，其实比 client 快 4 倍 |
+| client | 300/300 | 1701ms | 慢但稳 → 最后兜底 |
+| desktop-uy | 300/300 | 458ms | 不用（与 signed 同后端，无签名在限流期会被打） |
+| lite-uy | 0/300（全 2001） | — | 已删除 |
+| desktop-shu6 | 6/12（4 超时 2 错） | 5703ms | 已删除 |
+
+新顺序 `desktop-signed → desktop-ag1 → web → client`；`web` 正常返回空列表时也直接结束，不再继续打 `client`。
+
 ## 免责声明
 
 本仓库插件仅用于个人学习与技术交流，禁止用于任何商业用途。插件仅在本地运行时调用第三方公开或非公开接口获取歌曲信息、歌词与封面，不存储、不分发任何资源，亦不提供音频播放与下载服务；所有内容版权归原平台及权利人所有。使用风险由使用者自行承担，如涉及侵权请通过 [Issues](https://github.com/Replica0110/Lyrico-Plugins/issues) 联系处理。
