@@ -125,8 +125,8 @@ test('QQ preserves vs[1] single cover across direct and web search while preferr
   });
   const webSongs = JSON.parse(webResult.raw);
 
-  const expectedSingleCover = 'https://y.gtimg.cn/music/photo_new/T062R1200x1200M000SINGLE_VS_MID.jpg';
-  const expectedAlbumCover = 'https://y.gtimg.cn/music/photo_new/T002R1200x1200M000ALBUM_MID_202.jpg';
+  const expectedSingleCover = 'https://y.gtimg.cn/music/photo_new/T062R500x500M000SINGLE_VS_MID.jpg';
+  const expectedAlbumCover = 'https://y.gtimg.cn/music/photo_new/T002R500x500M000ALBUM_MID_202.jpg';
 
   assert.equal(directSongs[0].picUrl, expectedSingleCover);
   assert.equal(webSongs[0].picUrl, expectedSingleCover);

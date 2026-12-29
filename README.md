@@ -79,6 +79,13 @@ https://github.com/Replica0110/Lyrico-Plugins/releases/latest/download/catalog.j
 - **可选登录态**：新增 `cookie` 配置（含 `uin` / `qm_keyst`），`comm.uin` 改用真实 uin 并带 `Cookie`，配额明显高于匿名；留空则保持原匿名行为。
 - **ag-1 响应解析加固**：明文 / base64 / XOR 密文三种形态依次尝试，解密异常不再吞掉服务端返回的明文错误 JSON。
 
+### v0.6.8 的性能调整
+
+- **默认封面尺寸 1200 → 500**：`y.gtimg.cn` 实测 R1200=373 KB / R800=194 KB / R500=92 KB / R300=40 KB；真机日志里 259 条 `y.gtimg.cn` 请求全部是 `R1200x1200` 且被大量取消，单张最长挂 15.9 s。一屏 20 首光封面就接近 7.5 MB。
+- **搜索超时收紧**：`musics.fcg`（ag1 / signed）改为 connect 1500 ms / read 2500 ms（实测 300–700 ms），超时能更快暴露，不再白等 5 s 才降级。
+- **6 秒总预算**：前面路线累计耗时超过 6 s 后跳过剩余的 musicu / web 路线，直接走 client。
+- **降级路径不再叠加 metadata**：走 client / web 时跳过详情请求（省约 500 ms），先把结果给出去；详情请求仍走签名通道，冷却期照旧跳过。
+
 ## 免责声明
 
 本仓库插件仅用于个人学习与技术交流，禁止用于任何商业用途。插件仅在本地运行时调用第三方公开或非公开接口获取歌曲信息、歌词与封面，不存储、不分发任何资源，亦不提供音频播放与下载服务；所有内容版权归原平台及权利人所有。使用风险由使用者自行承担，如涉及侵权请通过 [Issues](https://github.com/Replica0110/Lyrico-Plugins/issues) 联系处理。
