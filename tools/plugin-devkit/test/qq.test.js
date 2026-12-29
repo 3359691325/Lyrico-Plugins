@@ -336,6 +336,43 @@ test('QQ anonymous 2001 enters shared cooldown, skips signed route, falls back t
   assert.match(warnings[2], /search ok route=desktop-ag1/);
 });
 
+test('QQ empty keyword short-circuits and empty results are negatively cached', async () => {
+  const plugin = await loadPlugin(root);
+  const runtime = await createRuntime(plugin);
+  let calls = 0;
+  runtime.context.Platform.http.postBytes = () => {
+    calls++;
+    return Buffer.from(JSON.stringify({ code: 0, req_0: { code: 0, data: { body: {} } } })).toString('base64');
+  };
+  runtime.context.Platform.http.postText = () => {
+    calls++;
+    return JSON.stringify({ code: 0, req_0: { code: 0, data: { body: {} } } });
+  };
+  runtime.context.Platform.http.getText = () => {
+    calls++;
+    return JSON.stringify({ code: 0, data: { song: { list: [] } } });
+  };
+
+  const blank = JSON.parse((await runtime.call('searchSongs', {
+    keyword: '   ', page: 1, pageSize: 5, metadata: false, config: {}
+  })).raw);
+  assert.equal(blank.length, 0);
+  assert.equal(calls, 0);
+
+  const first = JSON.parse((await runtime.call('searchSongs', {
+    keyword: 'NoResult', page: 99, pageSize: 5, metadata: false, config: {}
+  })).raw);
+  assert.equal(first.length, 0);
+  // ag-1 空结果 -> signed 被 skip-empty，client 空后不再打 web
+  assert.equal(calls, 2);
+
+  const second = JSON.parse((await runtime.call('searchSongs', {
+    keyword: 'NoResult', page: 99, pageSize: 5, metadata: false, config: {}
+  })).raw);
+  assert.equal(second.length, 0);
+  assert.equal(calls, 2);
+});
+
 async function getLyrics(data) {
   const plugin = await loadPlugin(root);
   const runtime = await createRuntime(plugin);

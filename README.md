@@ -95,6 +95,15 @@ https://github.com/Replica0110/Lyrico-Plugins/releases/latest/download/catalog.j
 - 命中结果缓存时记录 debug `QQ search cache-hit elapsedMs=… songs=…`。
 - 60 s 结果缓存改为纯内存，省掉每次搜索的 `JSON.stringify` 与一次 `Platform.cache` 写入。
 
+### v0.6.10 的空结果短路
+
+真机日志（0.6.8）里出现过一次 `search returned empty elapsedMs=3743 reasons=desktop-ag1:empty,desktop-signed:empty,client:empty,web:err=...`：空关键词 / 翻过尾页时 QQ 三条搜索后端都返回 `code=0` + 空列表，插件却把 4 条路线全跑了一遍，白花 3.7 s。沙箱复现：空关键词、空白关键词、`page=60` 都是 `code=0 songs=0`，而乱码关键词仍返回 20 首，说明「空」就是查询本身没有结果。
+
+- 空关键词（含纯空白）直接返回，不发任何请求。
+- musicu 路线返回「非 2001 的空结果」后跳过剩余的 musicu 路线（`skip-empty`），只再试一次 client。
+- client 正常返回空列表即结束（web 实测恒 500，不再打）。
+- 空结果负缓存 30 s，翻到空页 / 重复空查询不再重复请求 4 条路线。
+
 ## 免责声明
 
 本仓库插件仅用于个人学习与技术交流，禁止用于任何商业用途。插件仅在本地运行时调用第三方公开或非公开接口获取歌曲信息、歌词与封面，不存储、不分发任何资源，亦不提供音频播放与下载服务；所有内容版权归原平台及权利人所有。使用风险由使用者自行承担，如涉及侵权请通过 [Issues](https://github.com/Replica0110/Lyrico-Plugins/issues) 联系处理。

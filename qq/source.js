@@ -138,6 +138,7 @@ const SEARCH_ROUTE_TTL = 2 * 60 * 1000;
 const SEARCH_RESULT_CACHE_PREFIX = "qq.search.result.v1.";
 const SEARCH_RESULT_TTL = 60 * 1000;
 const SEARCH_BUDGET_MS = 6000;
+const SEARCH_EMPTY_TTL = 30 * 1000;
 const MUSICU_ROUTES = ["desktop-ag1", "desktop-signed"];
 let cachedSearchRoute = null;
 let cachedSearchRouteUntil = 0;
@@ -196,9 +197,9 @@ function getCachedSearchResult(key) {
   return null;
 }
 
-function setCachedSearchResult(key, songs) {
-  // 60s 的短缓存只放内存：避免每次搜索都 JSON.stringify 20 首结果并写一次 Platform.cache
-  searchResultMemory.set(key, { until: Date.now() + SEARCH_RESULT_TTL, songs: songs });
+function setCachedSearchResult(key, songs, ttl) {
+  // 短缓存只放内存：避免每次搜索都 JSON.stringify 20 首结果并写一次 Platform.cache
+  searchResultMemory.set(key, { until: Date.now() + (ttl || SEARCH_RESULT_TTL), songs: songs });
 }
 
 export function searchSongs(request) {
@@ -207,6 +208,8 @@ export function searchSongs(request) {
   const pageSize = Number(request.pageSize || 20);
   const query = String(request.keyword || "");
   configureSession(request.config || {});
+  // 空关键词永远不会有结果，直接返回，避免白跑 4 条路线（实测 3.7s）
+  if (!query.trim()) return [];
 
   const cacheKey = resultCacheKey(query, page, pageSize);
   const cachedSongs = getCachedSearchResult(cacheKey);
@@ -299,6 +302,7 @@ export function searchSongs(request) {
 
   let networkOk = false;
   let lastError = null;
+  let emptyConfirmed = false;
   const routeNotes = [];
 
   for (let i = 0; i < order.length; i++) {
@@ -306,6 +310,12 @@ export function searchSongs(request) {
     if (MUSICU_ROUTES.indexOf(name) >= 0 && isQuotaLimited()) {
       routeReasons[name] = "skip-quota";
       routeNotes.push(name + ":skip-quota");
+      continue;
+    }
+    // 上一条 musicu 路线已经确认「服务端就是空结果」（非 2001 限流）时，不再试同后端的 signed
+    if (MUSICU_ROUTES.indexOf(name) >= 0 && emptyConfirmed) {
+      routeReasons[name] = "skip-empty";
+      routeNotes.push(name + ":skip-empty");
       continue;
     }
     // 总耗时预算：前面的路线已经烧掉 6s 时，不再试后续慢路线，直接交给 client
@@ -340,6 +350,9 @@ export function searchSongs(request) {
       const reason = routeReasons[name] || "empty";
       routeNotes.push(name + ":" + reason);
       Platform.log.debug("QQ", name + " search returned no songs (" + reason + ")");
+      if (MUSICU_ROUTES.indexOf(name) >= 0) emptyConfirmed = true;
+      // client 正常返回空列表就说明真的没结果（web 实测恒 500），不再继续
+      if (name === "client") break;
     } catch (e) {
       lastError = e;
       const reason = formatRouteError(e);
@@ -350,6 +363,8 @@ export function searchSongs(request) {
 
   // 全部请求都抛错（断网等真实故障）时不吞掉错误
   if (!networkOk && lastError) throw lastError;
+  // 负缓存 30s：翻到空页/无结果时不再每次都把 4 条路线跑一遍
+  if (networkOk) setCachedSearchResult(cacheKey, [], SEARCH_EMPTY_TTL);
   if (routeNotes.length) {
     Platform.log.warn("QQ", "search returned empty elapsedMs=" + (Date.now() - startedAt) + " reasons=" + routeNotes.join(","));
   }
