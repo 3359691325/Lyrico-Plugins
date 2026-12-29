@@ -1,8 +1,8 @@
 {
   "id": "com.qqmusic.source",
   "name": "@plugin.name",
-  "versionCode": 25,
-  "versionName": "0.6.12",
+  "versionCode": 26,
+  "versionName": "0.6.13",
   "author": "Replica0110",
   "description": "@plugin.description",
   "apiVersion": 5,
@@ -20,7 +20,6 @@
       "title": "@config.cover_size.title",
       "summary": "@config.cover_size.summary",
       "type": "dropdown",
-      "required": true,
       "defaultValue": "500",
       "options": [
         {
