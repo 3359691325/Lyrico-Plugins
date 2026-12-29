@@ -139,6 +139,15 @@ const SEARCH_RESULT_CACHE_PREFIX = "qq.search.result.v1.";
 const SEARCH_RESULT_TTL = 300 * 1000;
 const SEARCH_BUDGET_MS = 6000;
 const SEARCH_EMPTY_TTL = 30 * 1000;
+
+function configSummary(config) {
+  const cfg = config || {};
+  const raw = cfg.metadata_details;
+  const md = raw === true || raw === "true" || raw === "1" || raw === "on" ? 1 : 0;
+  const cover = String(cfg.cover_size == null ? "" : cfg.cover_size).trim();
+  const cookie = String(cfg.cookie == null ? "" : cfg.cookie).trim() ? 1 : 0;
+  return "md:" + md + ",cover:" + (cover || "-") + ",cookie:" + cookie;
+}
 const MUSICU_ROUTES = ["desktop-ag1", "desktop-signed"];
 let cachedSearchRoute = null;
 let cachedSearchRouteUntil = 0;
@@ -216,7 +225,8 @@ export function searchSongs(request) {
   const cachedSongs = getCachedSearchResult(cacheKey);
   if (cachedSongs) {
     const enrichedCache = enrichMetadata(cachedSongs, request, startedAt);
-    Platform.log.debug("QQ", "search cache-hit elapsedMs=" + (Date.now() - startedAt) + " songs=" + cachedSongs.length);
+    Platform.log.debug("QQ", "search cache-hit elapsedMs=" + (Date.now() - startedAt) +
+      " songs=" + cachedSongs.length + " cfg=" + configSummary(request.config));
     return enrichedCache;
   }
 
@@ -346,7 +356,8 @@ export function searchSongs(request) {
         const enriched = enrichMetadata(songs, fastRoute ? request : Object.assign({}, request, { metadata: false }), startedAt);
         const totalMs = Date.now() - startedAt;
         Platform.log.warn("QQ", "search ok route=" + name + " searchMs=" + searchMs +
-          " metadataMs=" + Math.max(0, totalMs - searchMs) + " totalMs=" + totalMs + " songs=" + songs.length);
+          " metadataMs=" + Math.max(0, totalMs - searchMs) + " totalMs=" + totalMs +
+          " songs=" + songs.length + " cfg=" + configSummary(request.config));
         return enriched;
       }
       const reason = routeReasons[name] || "empty";
