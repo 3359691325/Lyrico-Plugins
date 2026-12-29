@@ -151,6 +151,11 @@ Lyrico 1.9.0 的插件设置页（Miuix / Salt 两种 UI 都一样）**没有自
 - `metadata_details` 的开启判定放宽到 `true` / `"true"` / `"1"` / `"on"`。
 - 例如在设置里打开「补全元数据」点右上角 ✓ 保存后，搜索日志仍显示 `cfg=md:0,...`，就说明是 Lyrico 的 DataStore 没存住；显示 `cfg=md:1` 说明插件这边已生效。
 
+### v0.6.16 Cookie 状态日志
+
+- 配置了 Cookie 后打一条 `QQ session cookie uin=01*** key=lenNN cookieLen=NNN ready|incomplete`（只摘要，不打印凭据），能直接看出是没传进来、缺 `qm_keyst`，还是解析好了。
+- 刷新失败/异常从 debug 提为 warn：`session refresh failed code=…` / `session refresh error: …`，日志导出里可见。
+
 ## 免责声明
 
 本仓库插件仅用于个人学习与技术交流，禁止用于任何商业用途。插件仅在本地运行时调用第三方公开或非公开接口获取歌曲信息、歌词与封面，不存储、不分发任何资源，亦不提供音频播放与下载服务；所有内容版权归原平台及权利人所有。使用风险由使用者自行承担，如涉及侵权请通过 [Issues](https://github.com/Replica0110/Lyrico-Plugins/issues) 联系处理。

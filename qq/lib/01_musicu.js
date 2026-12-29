@@ -105,6 +105,20 @@ export function configureSession(config) {
   sessionUin = uin;
   sessionKey = key;
   sessionCacheTagValue = uin || "0";
+  logSessionState();
+}
+
+let lastSessionStateLog = "";
+
+function logSessionState() {
+  if (!sessionCookie) return;
+  const sig = sessionUin + "|" + sessionKey.length + "|" + sessionCookie.length;
+  if (sig === lastSessionStateLog) return;
+  lastSessionStateLog = sig;
+  Platform.log.warn("QQ", "session cookie uin=" + (sessionUin ? sessionUin.slice(0, 2) + "***" : "none") +
+    " key=" + (sessionKey ? "len" + sessionKey.length : "none") +
+    " cookieLen=" + sessionCookie.length +
+    (sessionUin && sessionKey ? " ready" : " incomplete"));
 }
 
 export function sessionCacheTag() {
@@ -116,6 +130,9 @@ export function sessionCacheTag() {
 export function refreshSessionIfNeeded() {
   const now = Date.now();
   if (!sessionUin || !sessionKey) return false;
+  if (sessionUin && sessionKey) {
+    // 有凭据才继续
+  }
   const stored = loadSessionCache();
   if (stored && stored.uin === sessionUin && stored.until > now + SESSION_REFRESH_MS) return false;
   if (lastRefreshFailAt && (now - lastRefreshFailAt) < SESSION_FAIL_COOLDOWN_MS) return false;
@@ -144,11 +161,11 @@ export function refreshSessionIfNeeded() {
       return true;
     }
     lastRefreshFailAt = now;
-    Platform.log.debug("QQ", "session refresh failed code=" + ((res && res.req1 && res.req1.code) || "?"));
+    Platform.log.warn("QQ", "session refresh failed code=" + ((res && res.req1 && res.req1.code) || "?"));
     return false;
   } catch (error) {
     lastRefreshFailAt = now;
-    Platform.log.debug("QQ", "session refresh error: " + String(error && error.message ? error.message : error));
+    Platform.log.warn("QQ", "session refresh error: " + String(error && error.message ? error.message : error).slice(0, 120));
     return false;
   }
 }
