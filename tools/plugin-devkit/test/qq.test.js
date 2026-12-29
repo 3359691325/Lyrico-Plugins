@@ -330,7 +330,10 @@ test('QQ anonymous 2001 enters shared cooldown, skips signed route, falls back t
   assert.equal(third[0].id, '501');
   assert.equal(ag1Calls, 2);
   assert.equal(clientCalls, 1);
-  assert.equal(warnings.length, 1);
+  // 第 1 次：fallback + search ok；第 2 次命中缓存（debug，不记 warn）；第 3 次 ag1 恢复一条 search ok
+  assert.equal(warnings.length, 3);
+  assert.match(warnings[1], /search ok route=client/);
+  assert.match(warnings[2], /search ok route=desktop-ag1/);
 });
 
 async function getLyrics(data) {

@@ -86,6 +86,12 @@ https://github.com/Replica0110/Lyrico-Plugins/releases/latest/download/catalog.j
 - **6 秒总预算**：前面路线累计耗时超过 6 s 后跳过剩余的 musicu / web 路线，直接走 client。
 - **降级路径不再叠加 metadata**：走 client / web 时跳过详情请求（省约 500 ms），先把结果给出去；详情请求仍走签名通道，冷却期照旧跳过。
 
+### v0.6.9 的耗时埋点
+
+- 每次成功搜索记录一条 `QQ search ok route=… searchMs=… metadataMs=… totalMs=… songs=…`（WARNING/PLUGIN 级别，日志导出可见），用于把「搜索 / 详情补全 / 解析」三段耗时分开。
+- 命中结果缓存时记录 debug `QQ search cache-hit elapsedMs=… songs=…`。
+- 60 s 结果缓存改为纯内存，省掉每次搜索的 `JSON.stringify` 与一次 `Platform.cache` 写入。
+
 ## 免责声明
 
 本仓库插件仅用于个人学习与技术交流，禁止用于任何商业用途。插件仅在本地运行时调用第三方公开或非公开接口获取歌曲信息、歌词与封面，不存储、不分发任何资源，亦不提供音频播放与下载服务；所有内容版权归原平台及权利人所有。使用风险由使用者自行承担，如涉及侵权请通过 [Issues](https://github.com/Replica0110/Lyrico-Plugins/issues) 联系处理。
