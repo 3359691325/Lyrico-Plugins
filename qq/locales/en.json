@@ -1,4 +1,5 @@
 {
+  "group.network": "Network",
   "plugin.name": "QQ Music",
   "plugin.description": "QQ Music search source plugin\nContributors: qingyueyin, BambooPanda92",
   "config.cover_size.title": "Artwork size",
@@ -7,5 +8,7 @@
   "config.replaygain.summary": "Fetch ReplayGain information while searching songs",
   "error.lyricsCandidate": "Lyrics candidate %1$s failed: %2$s",
   "config.metadata_details.title": "Metadata enrichment",
-  "config.metadata_details.summary": "Fetch album artists, genres and languages"
+  "config.metadata_details.summary": "Fetch album artists, genres and languages",
+  "config.cookie.title": "QQ Music cookie",
+  "config.cookie.summary": "Optional. Logged-in Cookie (contains uin / qm_keyst) raises the anonymous search rate limit; leave empty for anonymous mode"
 }
