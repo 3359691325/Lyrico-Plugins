@@ -10,7 +10,7 @@ const Metadata = {
     // 默认关闭：Lyrico 的设置开关存不住（改完会被宿主弹回 defaultValue），
     // 所以这里改成「只有显式 true 才补全」，保证空配置/默认配置下搜索不被详情请求拖慢。
     const value = (request.config || {}).metadata_details;
-    return request.metadata !== false && (value === true || value === "true");
+    return request.metadata !== false && (value === true || value === "true" || value === "1" || value === "on");
   },
   get(key) {
     key = this.prefix + key;
