@@ -240,6 +240,93 @@ test('QQ metadata enrichment recalculates timeout against deadline and skips bac
   assert.equal(songs[0].fields.album_artist, undefined);
 });
 
+
+test('QQ fallback search route expires after fixed 2m window without sliding and logs failure reasons', async () => {
+  const plugin = await loadPlugin(root);
+  const runtime = await createRuntime(plugin);
+
+  let now = 2_000_000;
+  vm.runInContext('Date', runtime.context).now = () => now;
+
+  let ag1Healthy = false;
+  let ag1Calls = 0;
+  let clientCalls = 0;
+  const warnings = [];
+  runtime.context.Platform.log.warn = (tag, message) => {
+    if (tag === 'QQ') warnings.push(String(message));
+  };
+  runtime.context.Platform.http.postBytes = () => {
+    ag1Calls++;
+    if (!ag1Healthy) {
+      return Buffer.from(JSON.stringify({ code: 0, req_0: { code: 2001 } })).toString('base64');
+    }
+    return Buffer.from(JSON.stringify({
+      code: 0,
+      req_0: {
+        code: 0,
+        data: {
+          body: {
+            item_song: [{
+              id: 501, mid: 'song-mid-501', title: 'Recovered',
+              singer: [{ name: 'Artist' }],
+              album: { name: 'Album', mid: 'album-mid-501' },
+              time_public: '2026-01-01', interval: 180
+            }]
+          }
+        }
+      }
+    })).toString('base64');
+  };
+  runtime.context.Platform.http.postText = () => JSON.stringify({ code: 0, req_0: { code: 2001 } });
+  runtime.context.Platform.http.getText = () => {
+    clientCalls++;
+    return JSON.stringify({
+      code: 0,
+      data: {
+        song: {
+          list: [{
+            id: 502, mid: 'song-mid-502', title: 'Fallback Song',
+            singer: [{ name: 'Artist' }],
+            album: { name: 'Album', mid: 'album-mid-502' },
+            time_public: '2026-01-01', interval: 180
+          }]
+        }
+      }
+    });
+  };
+
+  // 1st search: ag-1 returns 2001 -> falls back to client and logs reasons
+  const first = JSON.parse((await runtime.call('searchSongs', {
+    keyword: 'Test', page: 1, pageSize: 5, metadata: false, config: {}
+  })).raw);
+  assert.equal(first[0].id, '502');
+  assert.equal(clientCalls, 1);
+  assert.match(warnings[0], /search fallback route=client/);
+  assert.match(warnings[0], /reasons=desktop-ag1:req=2001/);
+
+  // 2nd search at +90s (within 2m): uses cached client without calling ag-1 or sliding TTL
+  now += 90_000;
+  const ag1CallsBeforeSecond = ag1Calls;
+  const second = JSON.parse((await runtime.call('searchSongs', {
+    keyword: 'Test', page: 1, pageSize: 5, metadata: false, config: {}
+  })).raw);
+  assert.equal(second[0].id, '502');
+  assert.equal(ag1Calls, ag1CallsBeforeSecond);
+  assert.equal(clientCalls, 2);
+  assert.match(warnings[1], /search fallback route=client .*cached=1/);
+
+  // 3rd search at +40s (130s total > 120s fixed window): probes ag-1 again and recovers
+  now += 40_000;
+  ag1Healthy = true;
+  const third = JSON.parse((await runtime.call('searchSongs', {
+    keyword: 'Test', page: 1, pageSize: 5, metadata: false, config: {}
+  })).raw);
+  assert.equal(third[0].id, '501');
+  assert.equal(ag1Calls, ag1CallsBeforeSecond + 1);
+  assert.equal(clientCalls, 2);
+  assert.equal(warnings.length, 2);
+});
+
 async function getLyrics(data) {
   const plugin = await loadPlugin(root);
   const runtime = await createRuntime(plugin);
