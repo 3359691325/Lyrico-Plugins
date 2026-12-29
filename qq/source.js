@@ -1,4 +1,4 @@
-import { postMusicu, postMusicuDesktopAg1, postMusicuDesktopSigned, getClientSearch, getWebSearch, configureSession, sessionCacheTag, noteQuotaLimited, noteQuotaOk, isMusicuRateLimited } from "./lib/01_musicu.js";
+import { postMusicu, postMusicuDesktopAg1, postMusicuDesktopSigned, getClientSearch, getWebSearch, configureSession, refreshSessionIfNeeded, sessionCacheTag, noteQuotaLimited, noteQuotaOk, isMusicuRateLimited } from "./lib/01_musicu.js";
 import { enrichMetadata } from "./lib/02_metadata.js";
 
 const QRC_KEY = "!@#)(*$%123ZXC!@!@#)(NHL";
@@ -208,6 +208,7 @@ export function searchSongs(request) {
   const pageSize = Number(request.pageSize || 20);
   const query = String(request.keyword || "");
   configureSession(request.config || {});
+  refreshSessionIfNeeded();
   // 空关键词永远不会有结果，直接返回，避免白跑 4 条路线（实测 3.7s）
   if (!query.trim()) return [];
 

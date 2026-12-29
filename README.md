@@ -126,6 +126,24 @@ Lyrico 1.9.0 的插件设置页（Miuix / Salt 两种 UI 都一样）**没有自
 - 去掉 `cover_size` 的 `required: true`，消除必填校验拦截保存的可能。
 - 改设置流程：插件管理 → QQ 音乐 → 改开关/下拉 → 点右上角 ✓ → 看到「已保存」再返回。
 
+### v0.6.14 登录 Cookie 与自动续期
+
+**怎么拿 Cookie**
+
+1. 手机或电脑浏览器登录 <https://y.qq.com>（QQ / 微信扫码均可）。
+2. 取 Cookie：电脑浏览器按 F12 → Network → 点任意一个请求 → Request Headers → 复制整行 `Cookie:` 的内容；手机浏览器可用带「查看 Cookie」的浏览器（Kiwi / Yandex / Via 之类）或抓包工具看 `y.qq.com` 请求头。
+3. 这个插件只需要两个字段：`uin`（形如 `uin=o0123456789`）和 `qm_keyst`（等价于 `qqmusic_key`），整行 Cookie 直接粘贴进去也可以。
+4. 插件设置 → Cookie → 点右上角 ✓ 保存（先确认日志里有 `version=0.6.14(27)`）。
+
+**自动刷新（滑动续期）**
+
+有 cookie 且能解析出 `uin` + `qm_keyst` 时，每次搜索前会检查是否该刷新：
+
+- 调用 `u6.y.qq.com/cgi-bin/musics.fcg?sign=<zzc 签名>`，`{"req1":{"module":"QQConnectLogin.LoginServer","method":"QQLogin","param":{"expired_in":7776000,"musicid":uin,"musickey":当前 key}}}`，带 Cookie。
+- 成功返回 `req1.data.musickey` 就是新 key：写进 `Platform.cache`（`qq.session.v1`，7 天）并替换请求里 cookie 的 `qm_keyst` / `qqmusic_key`；设置面板里存不住也能续。
+- 24 小时节流一次，失败 1 小时后重试，失败只打 debug 日志，不影响搜索。
+- 已验证的部分：`u6.y.qq.com` 接受本插件现有的 zzc 签名（用假凭据请求返回 `req1.code=10006`，不是签名错误）；真实账号的端到端续期没有实测（沙箱没有可用 cookie）。
+
 ## 免责声明
 
 本仓库插件仅用于个人学习与技术交流，禁止用于任何商业用途。插件仅在本地运行时调用第三方公开或非公开接口获取歌曲信息、歌词与封面，不存储、不分发任何资源，亦不提供音频播放与下载服务；所有内容版权归原平台及权利人所有。使用风险由使用者自行承担，如涉及侵权请通过 [Issues](https://github.com/Replica0110/Lyrico-Plugins/issues) 联系处理。
