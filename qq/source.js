@@ -133,8 +133,8 @@ function normalizeWebSong(item) {
   };
 }
 
-const SEARCH_ROUTE_CACHE_KEY = "qq.search.route.v4";
-const SEARCH_ROUTE_TTL = 10 * 60 * 1000;
+const SEARCH_ROUTE_CACHE_KEY = "qq.search.route.v5";
+const SEARCH_ROUTE_TTL = 2 * 60 * 1000;
 let cachedSearchRoute = null;
 let cachedSearchRouteUntil = 0;
 
@@ -146,19 +146,36 @@ function getPreferredSearchRoute() {
   try {
     const stored = Platform.cache && Platform.cache.get(SEARCH_ROUTE_CACHE_KEY);
     if (stored) {
-      cachedSearchRoute = String(stored);
-      cachedSearchRouteUntil = Date.now() + SEARCH_ROUTE_TTL;
-      return cachedSearchRoute;
+      const text = String(stored);
+      const sep = text.indexOf("|");
+      if (sep > 0) {
+        const route = text.slice(0, sep);
+        const until = Number(text.slice(sep + 1));
+        if (isFinite(until) && until > Date.now()) {
+          cachedSearchRoute = route;
+          cachedSearchRouteUntil = until;
+          return cachedSearchRoute;
+        }
+      }
     }
   } catch (_) {}
   return null;
 }
 
 function setPreferredSearchRoute(route) {
+  if (route === "desktop-ag1") {
+    cachedSearchRoute = null;
+    cachedSearchRouteUntil = 0;
+    try {
+      if (Platform.cache) Platform.cache.set(SEARCH_ROUTE_CACHE_KEY, "", 1);
+    } catch (_) {}
+    return;
+  }
+  const until = Date.now() + SEARCH_ROUTE_TTL;
   cachedSearchRoute = route;
-  cachedSearchRouteUntil = Date.now() + SEARCH_ROUTE_TTL;
+  cachedSearchRouteUntil = until;
   try {
-    if (Platform.cache) Platform.cache.set(SEARCH_ROUTE_CACHE_KEY, String(route), SEARCH_ROUTE_TTL);
+    if (Platform.cache) Platform.cache.set(SEARCH_ROUTE_CACHE_KEY, String(route) + "|" + until, SEARCH_ROUTE_TTL);
   } catch (_) {}
 }
 
@@ -189,58 +206,98 @@ export function searchSongs(request) {
   };
 
   let uyRateLimited = false;
+  const routeReasons = {};
+
+  function summarizeMusicuEmpty(response) {
+    if (!response || typeof response !== "object") return "invalid";
+    const rootCode = response.code != null ? Number(response.code) : 0;
+    const reqCode = response.req_0 && response.req_0.code != null ? Number(response.req_0.code) : 0;
+    if (reqCode) return "req=" + reqCode;
+    if (rootCode) return "root=" + rootCode;
+    return "empty";
+  }
+
+  function formatRouteError(err) {
+    const msg = String(err && err.message ? err.message : err || "error").replace(/\s+/g, " ").trim();
+    return "err=" + (msg.length > 60 ? msg.slice(0, 60) + "..." : msg);
+  }
 
   // u.y.qq.com 响应最快但部分负载均衡节点会间歇返回 req_0.code=2001，遇 2001 重试一次即可
-  function runMusicuWith2001Retry(invoke, maxRetries) {
+  function runMusicuWith2001Retry(routeName, invoke, maxRetries) {
     let saw2001 = false;
+    let lastReason = "empty";
     for (let attempt = 0; attempt <= maxRetries; attempt++) {
       const response = invoke();
       const songs = extractMusicuSongs(response);
       if (songs.length) return songs;
+      lastReason = summarizeMusicuEmpty(response);
       const reqCode = Number(((response || {}).req_0 || {}).code || 0);
-      if (reqCode !== 2001) return [];
+      if (reqCode !== 2001) {
+        routeReasons[routeName] = lastReason;
+        return [];
+      }
       saw2001 = true;
     }
     if (saw2001) uyRateLimited = true;
+    routeReasons[routeName] = lastReason;
     return [];
   }
 
   // 优先走携带 zzc 签名的 u.y.qq.com/cgi-bin/musics.fcg（避开无签名 2001 风控），再依次回退其他路线并记忆近期有效路线
   const routeMap = {
     "desktop-ag1": function() {
-      return runMusicuWith2001Retry(function() {
+      return runMusicuWith2001Retry("desktop-ag1", function() {
         return postMusicuDesktopAg1("music.search.SearchCgiService", "DoSearchForQQMusicDesktop", desktopParam);
       }, 1);
     },
     "desktop-signed": function() {
-      return runMusicuWith2001Retry(function() {
+      return runMusicuWith2001Retry("desktop-signed", function() {
         return postMusicuDesktopSigned("music.search.SearchCgiService", "DoSearchForQQMusicDesktop", desktopParam);
       }, 1);
     },
     "desktop-uy": function() {
-      if (uyRateLimited) return [];
-      return runMusicuWith2001Retry(function() {
+      if (uyRateLimited) {
+        routeReasons["desktop-uy"] = "skip-2001";
+        return [];
+      }
+      return runMusicuWith2001Retry("desktop-uy", function() {
         return postMusicuDesktopPrimary("music.search.SearchCgiService", "DoSearchForQQMusicDesktop", desktopParam);
       }, 0);
     },
     "lite-uy": function() {
-      if (uyRateLimited) return [];
-      return runMusicuWith2001Retry(function() {
+      if (uyRateLimited) {
+        routeReasons["lite-uy"] = "skip-2001";
+        return [];
+      }
+      return runMusicuWith2001Retry("lite-uy", function() {
         return postMusicu("music.search.SearchCgiService", "DoSearchForQQMusicLite", liteParam);
       }, 0);
     },
     "desktop-shu6": function() {
-      return extractMusicuSongs(postMusicuDesktop("music.search.SearchCgiService", "DoSearchForQQMusicDesktop", desktopParam));
+      const response = postMusicuDesktop("music.search.SearchCgiService", "DoSearchForQQMusicDesktop", desktopParam);
+      const songs = extractMusicuSongs(response);
+      if (!songs.length) routeReasons["desktop-shu6"] = summarizeMusicuEmpty(response);
+      return songs;
     },
     client: function() {
       const response = getClientSearch(query, page, pageSize);
       const list = (((response || {}).data || {}).song || {}).list;
-      return Array.isArray(list) ? list : [];
+      if (!Array.isArray(list) || !list.length) {
+        const code = response && response.code != null ? Number(response.code) : 0;
+        routeReasons.client = code ? "code=" + code : "empty";
+        return [];
+      }
+      return list;
     },
     web: function() {
       const response = getWebSearch(query, page, pageSize);
       const list = (((response || {}).data || {}).song || {}).list;
-      return Array.isArray(list) ? list : [];
+      if (!Array.isArray(list) || !list.length) {
+        const code = response && response.code != null ? Number(response.code) : 0;
+        routeReasons.web = code ? "code=" + code : "empty";
+        return [];
+      }
+      return list;
     }
   };
   const baseOrder = ["desktop-ag1", "desktop-signed", "desktop-uy", "lite-uy", "desktop-shu6", "client", "web"];
@@ -251,6 +308,7 @@ export function searchSongs(request) {
 
   let networkOk = false;
   let lastError = null;
+  const routeNotes = [];
 
   for (let i = 0; i < order.length; i++) {
     const name = order[i];
@@ -259,20 +317,32 @@ export function searchSongs(request) {
       networkOk = true;
       if (songs.length) {
         if (name !== "desktop-ag1") {
-          Platform.log.warn("QQ", "search fallback route=" + name + " elapsedMs=" + (Date.now() - startedAt));
+          const suffix = routeNotes.length
+            ? " reasons=" + routeNotes.join(",")
+            : (preferred === name ? " cached=1" : "");
+          Platform.log.warn("QQ", "search fallback route=" + name + " elapsedMs=" + (Date.now() - startedAt) + suffix);
         }
-        setPreferredSearchRoute(name);
+        if (name === "desktop-ag1" || name !== preferred) {
+          setPreferredSearchRoute(name);
+        }
         return enrichMetadata(songs, request, startedAt);
       }
-      Platform.log.debug("QQ", name + " search returned no songs");
+      const reason = routeReasons[name] || "empty";
+      routeNotes.push(name + ":" + reason);
+      Platform.log.debug("QQ", name + " search returned no songs (" + reason + ")");
     } catch (e) {
       lastError = e;
+      const reason = formatRouteError(e);
+      routeNotes.push(name + ":" + reason);
       Platform.log.debug("QQ", name + " search failed: " + String(e && e.message ? e.message : e));
     }
   }
 
   // 全部请求都抛错（断网等真实故障）时不吞掉错误
   if (!networkOk && lastError) throw lastError;
+  if (routeNotes.length) {
+    Platform.log.warn("QQ", "search returned empty elapsedMs=" + (Date.now() - startedAt) + " reasons=" + routeNotes.join(","));
+  }
   return [];
 }
 
