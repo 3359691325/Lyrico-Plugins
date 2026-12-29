@@ -32,23 +32,125 @@ export const QQ_DESKTOP_COMM = {
 
 // 可选登录态：配置 cookie（含 uin / qm_keyst）后匿名搜索的 2001 限流会明显宽松。
 // 未配置时保持 uin:"0" 匿名行为，与旧版完全一致。
+const SESSION_CACHE_KEY = "qq.session.v1";
+const SESSION_REFRESH_MS = 24 * 3600 * 1000;
+const SESSION_FAIL_COOLDOWN_MS = 60 * 60 * 1000;
 let sessionCookie = "";
 let sessionUin = "";
+let sessionKey = "";
+let sessionCacheTagValue = "0";
+let lastRefreshFailAt = 0;
+
+function cookieUin(cookie) {
+  const matched = /(?:^|;\s*)uin=o?(\d+)/i.exec(cookie || "");
+  return matched ? matched[1] : "";
+}
+
+function cookieKey(cookie) {
+  const matched = /(?:^|;\s*)(?:qm_keyst|qqmusic_key|musickey)=([^;]+)/i.exec(cookie || "");
+  return matched ? matched[1].trim() : "";
+}
+
+function replaceCookieKey(cookie, key) {
+  const parts = String(cookie || "").split(";").map(part => part.trim()).filter(Boolean);
+  const out = [];
+  let hit = false;
+  parts.forEach(part => {
+    const eq = part.indexOf("=");
+    if (eq < 0) { out.push(part); return; }
+    const name = part.slice(0, eq).trim();
+    if (name === "qm_keyst" || name === "qqmusic_key" || name === "musickey") {
+      out.push(name + "=" + key);
+      hit = true;
+    } else {
+      out.push(part);
+    }
+  });
+  if (!hit) out.push("qm_keyst=" + key, "qqmusic_key=" + key);
+  return out.join("; ");
+}
+
+function loadSessionCache() {
+  try {
+    const raw = Platform.cache && Platform.cache.get(SESSION_CACHE_KEY);
+    if (!raw) return null;
+    const parts = String(raw).split("|");
+    if (parts.length < 3) return null;
+    return { uin: parts[0], key: parts[1], until: Number(parts[2]) || 0 };
+  } catch (_) { return null; }
+}
+
+function saveSessionCache(uin, key, until) {
+  try {
+    if (Platform.cache) {
+      Platform.cache.set(SESSION_CACHE_KEY, uin + "|" + key + "|" + String(until), 7 * 24 * 3600 * 1000);
+    }
+  } catch (_) {}
+}
 
 export function configureSession(config) {
   const cfg = config || {};
-  const cookie = String(cfg.cookie == null ? "" : cfg.cookie).trim();
+  let cookie = String(cfg.cookie == null ? "" : cfg.cookie).trim();
   let uin = String(cfg.uin == null ? "" : cfg.uin).trim();
-  if (!uin && cookie) {
-    const matched = /(?:^|;\s*)uin=o?(\d+)/i.exec(cookie);
-    if (matched) uin = matched[1];
+  if (!uin && cookie) uin = cookieUin(cookie);
+  uin = uin.replace(/\D/g, "");
+  let key = cookie ? cookieKey(cookie) : "";
+  // 用缓存里刷新到的新 musickey 覆盖设置里的旧值（设置面板存不住时长会话也能续）
+  const stored = loadSessionCache();
+  if (uin && key && stored && stored.uin === uin && stored.key && stored.until > Date.now()) {
+    key = stored.key;
+    cookie = replaceCookieKey(cookie, key);
   }
   sessionCookie = cookie;
-  sessionUin = uin.replace(/\D/g, "");
+  sessionUin = uin;
+  sessionKey = key;
+  sessionCacheTagValue = uin || "0";
 }
 
 export function sessionCacheTag() {
-  return sessionUin || "0";
+  return sessionCacheTagValue;
+}
+
+// 用现有 musickey 调 QQConnectLogin.LoginServer/QQLogin 换一个新的 musickey（滑动续期）。
+// 24h 刷新一次；失败不打断搜索，1h 后再试。
+export function refreshSessionIfNeeded() {
+  const now = Date.now();
+  if (!sessionUin || !sessionKey) return false;
+  const stored = loadSessionCache();
+  if (stored && stored.uin === sessionUin && stored.until > now + SESSION_REFRESH_MS) return false;
+  if (lastRefreshFailAt && (now - lastRefreshFailAt) < SESSION_FAIL_COOLDOWN_MS) return false;
+  try {
+    const body = JSON.stringify({
+      req1: {
+        module: "QQConnectLogin.LoginServer",
+        method: "QQLogin",
+        param: { expired_in: 7776000, musicid: sessionUin, musickey: sessionKey }
+      }
+    });
+    const url = "https://u6.y.qq.com/cgi-bin/musics.fcg?sign=" + zzcSign(body);
+    const text = Platform.http.postText(url, body, {
+      contentType: "application/json; charset=utf-8",
+      headers: sessionHeaders({ "User-Agent": "Mozilla/5.0", "Referer": "https://y.qq.com/" }),
+      connectTimeoutMs: 1500,
+      readTimeoutMs: 2500
+    });
+    const res = JSON.parse(text);
+    const newKey = res && res.req1 && res.req1.data && res.req1.data.musickey;
+    if (newKey) {
+      sessionKey = String(newKey);
+      sessionCookie = replaceCookieKey(sessionCookie, sessionKey);
+      saveSessionCache(sessionUin, sessionKey, now + 7 * 24 * 3600 * 1000);
+      Platform.log.warn("QQ", "session refresh ok uin=" + sessionUin.substring(0, 2) + "***");
+      return true;
+    }
+    lastRefreshFailAt = now;
+    Platform.log.debug("QQ", "session refresh failed code=" + ((res && res.req1 && res.req1.code) || "?"));
+    return false;
+  } catch (error) {
+    lastRefreshFailAt = now;
+    Platform.log.debug("QQ", "session refresh error: " + String(error && error.message ? error.message : error));
+    return false;
+  }
 }
 
 function desktopComm() {
