@@ -149,6 +149,8 @@ function configSummary(config) {
   return "md:" + md + ",cover:" + (cover || "-") + ",cookie:" + cookie;
 }
 const MUSICU_ROUTES = ["desktop-ag1", "desktop-signed"];
+// 主路线：signed 300/300 成功 p50 451ms，比 ag-1（541ms，JS 端 AES-GCM 开销）更快
+const PRIMARY_ROUTE = "desktop-signed";
 let cachedSearchRoute = null;
 let cachedSearchRouteUntil = 0;
 const searchResultMemory = new Map();
@@ -178,7 +180,7 @@ function getPreferredSearchRoute() {
 }
 
 function setPreferredSearchRoute(route) {
-  if (route === "desktop-ag1") {
+  if (route === PRIMARY_ROUTE) {
     cachedSearchRoute = null;
     cachedSearchRouteUntil = 0;
     try {
@@ -306,7 +308,8 @@ export function searchSongs(request) {
     }
   };
   // desktop-uy / lite-uy / desktop-shu6 / web 实测已经不可用（永远 2001、TLS 超时、HTTP 500），只保留真正能出结果的路线
-  const baseOrder = ["desktop-ag1", "desktop-signed", "client", "web"];
+  // 压测结论：signed 451ms → ag-1 541ms → web 423ms(96% 可用) → client 1701ms(兜底)
+  const baseOrder = [PRIMARY_ROUTE, "desktop-ag1", "web", "client"];
   const preferred = getPreferredSearchRoute();
   let order = preferred && routeMap[preferred]
     ? [preferred].concat(baseOrder.filter(name => name !== preferred))
@@ -340,13 +343,13 @@ export function searchSongs(request) {
       const songs = expandSongVersions(routeMap[name](), request, name === "web" ? normalizeWebSong : null);
       networkOk = true;
       if (songs.length) {
-        if (name !== "desktop-ag1") {
+        if (name !== PRIMARY_ROUTE) {
           const suffix = routeNotes.length
             ? " reasons=" + routeNotes.join(",")
             : (preferred === name ? " cached=1" : "");
           Platform.log.warn("QQ", "search fallback route=" + name + " elapsedMs=" + (Date.now() - startedAt) + suffix);
         }
-        if (name === "desktop-ag1" || (name !== preferred && !quotaBlocked)) {
+        if (name === PRIMARY_ROUTE || (name !== preferred && !quotaBlocked)) {
           setPreferredSearchRoute(name);
         }
         setCachedSearchResult(cacheKey, songs);
@@ -365,7 +368,7 @@ export function searchSongs(request) {
       Platform.log.debug("QQ", name + " search returned no songs (" + reason + ")");
       if (MUSICU_ROUTES.indexOf(name) >= 0) emptyConfirmed = true;
       // client 正常返回空列表就说明真的没结果（web 实测恒 500），不再继续
-      if (name === "client") break;
+      if (name === "client" || name === "web") break;
     } catch (e) {
       lastError = e;
       const reason = formatRouteError(e);

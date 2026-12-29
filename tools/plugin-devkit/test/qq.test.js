@@ -242,27 +242,25 @@ test('QQ metadata enrichment recalculates timeout against deadline and skips bac
 });
 
 
-test('QQ anonymous 2001 enters shared cooldown, skips signed route, falls back to client and reuses cached results', async () => {
+test('QQ signed 2001 enters cooldown, skips ag-1, falls back to web and reuses cached results', async () => {
   const plugin = await loadPlugin(root);
   const runtime = await createRuntime(plugin);
 
   let now = 2_000_000;
   vm.runInContext('Date', runtime.context).now = () => now;
 
-  let ag1Healthy = false;
-  let ag1Calls = 0;
+  let signedHealthy = false;
   let signedCalls = 0;
-  let clientCalls = 0;
+  let ag1Calls = 0;
+  let getCalls = 0;
   const warnings = [];
   runtime.context.Platform.log.warn = (tag, message) => {
     if (tag === 'QQ') warnings.push(String(message));
   };
-  runtime.context.Platform.http.postBytes = () => {
-    ag1Calls++;
-    if (!ag1Healthy) {
-      return Buffer.from(JSON.stringify({ code: 0, req_0: { code: 2001 } })).toString('base64');
-    }
-    return Buffer.from(JSON.stringify({
+  runtime.context.Platform.http.postText = () => {
+    signedCalls++;
+    if (!signedHealthy) return JSON.stringify({ code: 0, req_0: { code: 2001 } });
+    return JSON.stringify({
       code: 0,
       req_0: {
         code: 0,
@@ -277,64 +275,63 @@ test('QQ anonymous 2001 enters shared cooldown, skips signed route, falls back t
           }
         }
       }
-    })).toString('base64');
+    });
   };
-  runtime.context.Platform.http.postText = () => {
-    signedCalls++;
-    return JSON.stringify({ code: 0, req_0: { code: 2001 } });
+  runtime.context.Platform.http.postBytes = () => {
+    ag1Calls++;
+    return Buffer.from(JSON.stringify({ code: 0, req_0: { code: 2001 } })).toString('base64');
   };
   runtime.context.Platform.http.getText = () => {
-    clientCalls++;
+    getCalls++;
     return JSON.stringify({
       code: 0,
       data: {
         song: {
           list: [{
-            id: 502, mid: 'song-mid-502', title: 'Fallback Song',
+            songid: 502, songmid: 'song-mid-502', songname: 'Fallback Song',
             singer: [{ name: 'Artist' }],
-            album: { name: 'Album', mid: 'album-mid-502' },
-            time_public: '2026-01-01', interval: 180
+            albumname: 'Album', albummid: 'album-mid-502',
+            pubtime: 1770048000, interval: 180
           }]
         }
       }
     });
   };
 
-  // 1st search: ag-1 returns 2001 -> shared cooldown, signed route skipped, falls back to client
+  // 1st search: signed returns 2001 -> cooldown, ag-1 skipped, web fallback
   const first = JSON.parse((await runtime.call('searchSongs', {
     keyword: 'Test', page: 1, pageSize: 5, metadata: false, config: {}
   })).raw);
   assert.equal(first[0].id, '502');
-  assert.equal(ag1Calls, 1);
-  assert.equal(signedCalls, 0);
-  assert.equal(clientCalls, 1);
-  assert.match(warnings[0], /search fallback route=client/);
-  assert.match(warnings[0], /reasons=desktop-ag1:req=2001,desktop-signed:skip-quota/);
+  assert.equal(signedCalls, 1);
+  assert.equal(ag1Calls, 0);
+  assert.equal(getCalls, 1);
+  assert.match(warnings[0], /search fallback route=web/);
+  assert.match(warnings[0], /reasons=desktop-signed:req=2001,desktop-ag1:skip-quota/);
 
-  // 2nd search at +30s (inside the 60s result cache): served from cache without any request
+  // 2nd search at +30s (inside the 300s result cache): served from cache without any request
   now += 30_000;
   const second = JSON.parse((await runtime.call('searchSongs', {
     keyword: 'Test', page: 1, pageSize: 5, metadata: false, config: {}
   })).raw);
   assert.equal(second[0].id, '502');
-  assert.equal(ag1Calls, 1);
-  assert.equal(signedCalls, 0);
-  assert.equal(clientCalls, 1);
+  assert.equal(signedCalls, 1);
+  assert.equal(ag1Calls, 0);
+  assert.equal(getCalls, 1);
 
-  // 3rd search after the 300s result cache expires: cooldown (60s) is long over -> probes ag-1 and recovers
+  // 3rd search after the 300s cache expires: signed recovers and becomes the primary route again
   now += 300_000;
-  ag1Healthy = true;
+  signedHealthy = true;
   const third = JSON.parse((await runtime.call('searchSongs', {
     keyword: 'Test', page: 1, pageSize: 5, metadata: false, config: {}
   })).raw);
   assert.equal(third[0].id, '501');
-  assert.equal(ag1Calls, 2);
-  assert.equal(signedCalls, 0);
-  assert.equal(clientCalls, 1);
-  // 第 1 次：fallback + search ok；第 2 次命中缓存（debug，不记 warn）；第 3 次 ag1 恢复一条 search ok
+  assert.equal(signedCalls, 2);
+  assert.equal(ag1Calls, 0);
+  assert.equal(getCalls, 1);
   assert.equal(warnings.length, 3);
-  assert.match(warnings[1], /search ok route=client/);
-  assert.match(warnings[2], /search ok route=desktop-ag1/);
+  assert.match(warnings[1], /search ok route=web/);
+  assert.match(warnings[2], /search ok route=desktop-signed/);
 });
 
 test('QQ empty keyword short-circuits and empty results are negatively cached', async () => {
