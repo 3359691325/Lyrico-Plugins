@@ -1,4 +1,4 @@
-import { postMusicu, postMusicuDesktopAg1, postMusicuDesktopSigned, getClientSearch, getWebSearch, configureSession, sessionCacheTag, isQuotaLimited, noteQuotaLimited, noteQuotaOk, isMusicuRateLimited } from "./lib/01_musicu.js";
+import { postMusicu, postMusicuDesktopAg1, postMusicuDesktopSigned, getClientSearch, getWebSearch, configureSession, sessionCacheTag, noteQuotaLimited, noteQuotaOk, isMusicuRateLimited } from "./lib/01_musicu.js";
 import { enrichMetadata } from "./lib/02_metadata.js";
 
 const QRC_KEY = "!@#)(*$%123ZXC!@!@#)(NHL";
@@ -136,7 +136,7 @@ function normalizeWebSong(item) {
 const SEARCH_ROUTE_CACHE_KEY = "qq.search.route.v6";
 const SEARCH_ROUTE_TTL = 2 * 60 * 1000;
 const SEARCH_RESULT_CACHE_PREFIX = "qq.search.result.v1.";
-const SEARCH_RESULT_TTL = 60 * 1000;
+const SEARCH_RESULT_TTL = 300 * 1000;
 const SEARCH_BUDGET_MS = 6000;
 const SEARCH_EMPTY_TTL = 30 * 1000;
 const MUSICU_ROUTES = ["desktop-ag1", "desktop-signed"];
@@ -228,7 +228,9 @@ export function searchSongs(request) {
   };
 
   const routeReasons = {};
-  let quotaBlocked = isQuotaLimited();
+  // 只在「本次搜索内」出现 2001 才跳过同后端的 signed；跨调用的冷却不再阻止探测 ag1，
+  // 2001 只需 ~170ms 就能判定失败，配额一恢复下次搜索立刻回到 266–410ms 的快路径
+  let quotaBlocked = false;
 
   function summarizeMusicuEmpty(response) {
     if (!response || typeof response !== "object") return "invalid";
@@ -298,7 +300,6 @@ export function searchSongs(request) {
   let order = preferred && routeMap[preferred]
     ? [preferred].concat(baseOrder.filter(name => name !== preferred))
     : baseOrder.slice();
-  if (quotaBlocked) order = order.filter(name => MUSICU_ROUTES.indexOf(name) < 0);
 
   let networkOk = false;
   let lastError = null;
@@ -307,7 +308,7 @@ export function searchSongs(request) {
 
   for (let i = 0; i < order.length; i++) {
     const name = order[i];
-    if (MUSICU_ROUTES.indexOf(name) >= 0 && isQuotaLimited()) {
+    if (MUSICU_ROUTES.indexOf(name) >= 0 && quotaBlocked) {
       routeReasons[name] = "skip-quota";
       routeNotes.push(name + ":skip-quota");
       continue;

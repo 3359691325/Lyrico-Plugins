@@ -336,7 +336,7 @@ export function postMusicuDesktopSigned(module, method, param, httpOptions) {
 
 // 客户端新版 JSON 搜索接口（new_json=1 返回结构与 musicu 一致，不受 musicu 2001 风控影响）
 export function getClientSearch(query, page, pageSize, httpOptions) {
-  const url = QQ_CLIENT_SEARCH_URL + "?format=json&aggr=1&cr=1&new_json=1&w=" + encodeURIComponent(String(query || "")) +
+  const url = QQ_CLIENT_SEARCH_URL + "?format=json&cr=1&new_json=1&w=" + encodeURIComponent(String(query || "")) +
     "&n=" + Number(pageSize || 20) + "&p=" + Number(page || 1);
   const text = Platform.http.getText(url, Object.assign({
     headers: sessionHeaders({

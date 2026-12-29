@@ -321,14 +321,15 @@ test('QQ anonymous 2001 enters shared cooldown, skips signed route, falls back t
   assert.equal(signedCalls, 0);
   assert.equal(clientCalls, 1);
 
-  // 3rd search at +35s (65s total): cache expired and cooldown (60s) over -> probes ag-1 and recovers
-  now += 35_000;
+  // 3rd search after the 300s result cache expires: cooldown (60s) is long over -> probes ag-1 and recovers
+  now += 300_000;
   ag1Healthy = true;
   const third = JSON.parse((await runtime.call('searchSongs', {
     keyword: 'Test', page: 1, pageSize: 5, metadata: false, config: {}
   })).raw);
   assert.equal(third[0].id, '501');
   assert.equal(ag1Calls, 2);
+  assert.equal(signedCalls, 0);
   assert.equal(clientCalls, 1);
   // 第 1 次：fallback + search ok；第 2 次命中缓存（debug，不记 warn）；第 3 次 ag1 恢复一条 search ok
   assert.equal(warnings.length, 3);
