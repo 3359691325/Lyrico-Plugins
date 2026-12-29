@@ -193,25 +193,12 @@ function getCachedSearchResult(key) {
   const entry = searchResultMemory.get(key);
   if (entry && entry.until > Date.now()) return entry.songs;
   searchResultMemory.delete(key);
-  try {
-    const stored = Platform.cache && Platform.cache.get(key);
-    if (stored) {
-      const parsed = JSON.parse(String(stored));
-      if (parsed && parsed.until > Date.now() && Array.isArray(parsed.songs)) {
-        searchResultMemory.set(key, parsed);
-        return parsed.songs;
-      }
-    }
-  } catch (_) {}
   return null;
 }
 
 function setCachedSearchResult(key, songs) {
-  const entry = { until: Date.now() + SEARCH_RESULT_TTL, songs: songs };
-  searchResultMemory.set(key, entry);
-  try {
-    if (Platform.cache) Platform.cache.set(key, JSON.stringify(entry), SEARCH_RESULT_TTL);
-  } catch (_) {}
+  // 60s 的短缓存只放内存：避免每次搜索都 JSON.stringify 20 首结果并写一次 Platform.cache
+  searchResultMemory.set(key, { until: Date.now() + SEARCH_RESULT_TTL, songs: songs });
 }
 
 export function searchSongs(request) {
@@ -223,7 +210,11 @@ export function searchSongs(request) {
 
   const cacheKey = resultCacheKey(query, page, pageSize);
   const cachedSongs = getCachedSearchResult(cacheKey);
-  if (cachedSongs) return enrichMetadata(cachedSongs, request, startedAt);
+  if (cachedSongs) {
+    const enrichedCache = enrichMetadata(cachedSongs, request, startedAt);
+    Platform.log.debug("QQ", "search cache-hit elapsedMs=" + (Date.now() - startedAt) + " songs=" + cachedSongs.length);
+    return enrichedCache;
+  }
 
   const desktopParam = {
     grp: 1,
@@ -337,9 +328,14 @@ export function searchSongs(request) {
           setPreferredSearchRoute(name);
         }
         setCachedSearchResult(cacheKey, songs);
+        const searchMs = Date.now() - startedAt;
         // 已经降级到 client / web 时不再叠加 metadata 请求（每次约 +500ms），先把结果给出去
         const fastRoute = name === "desktop-ag1" || name === "desktop-signed";
-        return enrichMetadata(songs, fastRoute ? request : Object.assign({}, request, { metadata: false }), startedAt);
+        const enriched = enrichMetadata(songs, fastRoute ? request : Object.assign({}, request, { metadata: false }), startedAt);
+        const totalMs = Date.now() - startedAt;
+        Platform.log.warn("QQ", "search ok route=" + name + " searchMs=" + searchMs +
+          " metadataMs=" + Math.max(0, totalMs - searchMs) + " totalMs=" + totalMs + " songs=" + songs.length);
+        return enriched;
       }
       const reason = routeReasons[name] || "empty";
       routeNotes.push(name + ":" + reason);
