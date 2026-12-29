@@ -1,8 +1,8 @@
 {
   "id": "com.qqmusic.source",
   "name": "@plugin.name",
-  "versionCode": 23,
-  "versionName": "0.6.10",
+  "versionCode": 24,
+  "versionName": "0.6.11",
   "author": "Replica0110",
   "description": "@plugin.description",
   "apiVersion": 5,
@@ -49,7 +49,7 @@
       "title": "@config.metadata_details.title",
       "summary": "@config.metadata_details.summary",
       "type": "switch",
-      "defaultValue": "true"
+      "defaultValue": "false"
     },
     {
       "key": "cookie",

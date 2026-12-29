@@ -7,8 +7,10 @@ const Metadata = {
   ttl: 7 * 24 * 3600 * 1000,
   memory: new Map(),
   enabled(request) {
+    // 默认关闭：Lyrico 的设置开关存不住（改完会被宿主弹回 defaultValue），
+    // 所以这里改成「只有显式 true 才补全」，保证空配置/默认配置下搜索不被详情请求拖慢。
     const value = (request.config || {}).metadata_details;
-    return request.metadata !== false && value !== false && value !== "false";
+    return request.metadata !== false && (value === true || value === "true");
   },
   get(key) {
     key = this.prefix + key;

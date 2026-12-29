@@ -31,7 +31,7 @@ test('QQ ESM exports search and cover callbacks with shared API and metadata mod
     });
   };
   for (const callback of ['searchSongs', 'searchCovers']) {
-    const result = await runtime.call(callback, { keyword: 'Song', page: 1, pageSize: 5, config: {} });
+    const result = await runtime.call(callback, { keyword: 'Song', page: 1, pageSize: 5, config: { metadata_details: 'true' } });
     const checked = validateFunctionResult(callback, result.raw, plugin);
     assert.deepEqual(checked.errors, []);
     const songs = JSON.parse(result.raw);
@@ -176,7 +176,7 @@ test('QQ metadata enrichment retries only missing items on backup host after par
     });
   };
 
-  const result = await runtime.call('searchSongs', { keyword: 'Partial', page: 1, pageSize: 5, config: {} });
+  const result = await runtime.call('searchSongs', { keyword: 'Partial', page: 1, pageSize: 5, config: { metadata_details: 'true' } });
   const songs = JSON.parse(result.raw);
 
   assert.equal(metadataCalls.length, 2);
@@ -231,7 +231,7 @@ test('QQ metadata enrichment recalculates timeout against deadline and skips bac
     });
   };
 
-  const result = await runtime.call('searchSongs', { keyword: 'Timeout', page: 1, pageSize: 5, config: {} });
+  const result = await runtime.call('searchSongs', { keyword: 'Timeout', page: 1, pageSize: 5, config: { metadata_details: 'true' } });
   const songs = JSON.parse(result.raw);
 
   assert.equal(metadataCalls.length, 1);
