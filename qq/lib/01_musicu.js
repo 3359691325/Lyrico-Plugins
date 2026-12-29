@@ -34,7 +34,7 @@ export const QQ_DESKTOP_COMM = {
 // 未配置时保持 uin:"0" 匿名行为，与旧版完全一致。
 const SESSION_CACHE_KEY = "qq.session.v1";
 const SESSION_REFRESH_MS = 24 * 3600 * 1000;
-const SESSION_FAIL_COOLDOWN_MS = 60 * 60 * 1000;
+const SESSION_FAIL_COOLDOWN_MS = 24 * 3600 * 1000;
 let sessionCookie = "";
 let sessionUin = "";
 let sessionKey = "";
@@ -161,7 +161,7 @@ export function refreshSessionIfNeeded() {
       return true;
     }
     lastRefreshFailAt = now;
-    Platform.log.warn("QQ", "session refresh failed code=" + ((res && res.req1 && res.req1.code) || "?"));
+    Platform.log.warn("QQ", "session refresh failed code=" + ((res && res.req1 && res.req1.code) || "?") + " (该登录态不支持续期，过期后请重新取 Cookie)");
     return false;
   } catch (error) {
     lastRefreshFailAt = now;
