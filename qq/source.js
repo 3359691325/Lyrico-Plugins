@@ -14,7 +14,7 @@ const SBOX = [
 ];
 
 function buildCoverUrl(albumMid, vs, config) {
-  const size = (config && config.cover_size) || "1200";
+  const size = (config && config.cover_size) || "500";
   if (albumMid) {
     return "https://y.gtimg.cn/music/photo_new/T002R" + size + "x" + size + "M000" + albumMid + ".jpg";
   }
@@ -137,6 +137,7 @@ const SEARCH_ROUTE_CACHE_KEY = "qq.search.route.v6";
 const SEARCH_ROUTE_TTL = 2 * 60 * 1000;
 const SEARCH_RESULT_CACHE_PREFIX = "qq.search.result.v1.";
 const SEARCH_RESULT_TTL = 60 * 1000;
+const SEARCH_BUDGET_MS = 6000;
 const MUSICU_ROUTES = ["desktop-ag1", "desktop-signed"];
 let cachedSearchRoute = null;
 let cachedSearchRouteUntil = 0;
@@ -316,6 +317,12 @@ export function searchSongs(request) {
       routeNotes.push(name + ":skip-quota");
       continue;
     }
+    // 总耗时预算：前面的路线已经烧掉 6s 时，不再试后续慢路线，直接交给 client
+    if (name !== "client" && Date.now() - startedAt > SEARCH_BUDGET_MS) {
+      routeReasons[name] = "skip-budget";
+      routeNotes.push(name + ":skip-budget");
+      continue;
+    }
     try {
       const songs = expandSongVersions(routeMap[name](), request, name === "web" ? normalizeWebSong : null);
       networkOk = true;
@@ -330,7 +337,9 @@ export function searchSongs(request) {
           setPreferredSearchRoute(name);
         }
         setCachedSearchResult(cacheKey, songs);
-        return enrichMetadata(songs, request, startedAt);
+        // 已经降级到 client / web 时不再叠加 metadata 请求（每次约 +500ms），先把结果给出去
+        const fastRoute = name === "desktop-ag1" || name === "desktop-signed";
+        return enrichMetadata(songs, fastRoute ? request : Object.assign({}, request, { metadata: false }), startedAt);
       }
       const reason = routeReasons[name] || "empty";
       routeNotes.push(name + ":" + reason);

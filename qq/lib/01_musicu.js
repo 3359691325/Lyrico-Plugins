@@ -18,6 +18,11 @@ const DEFAULT_HTTP_TIMEOUTS = {
   connectTimeoutMs: 2000,
   readTimeoutMs: 3500
 };
+// 搜索接口实测 300–700ms，收紧超时让失败/超时更快暴露，避免白等 5s 再降级
+const SEARCH_HTTP_TIMEOUTS = {
+  connectTimeoutMs: 1500,
+  readTimeoutMs: 2500
+};
 export const QQ_DESKTOP_COMM = {
   ct: "19",
   cv: "1873",
@@ -301,7 +306,7 @@ export function postMusicuDesktopAg1(module, method, param, httpOptions) {
       "Origin": "https://y.qq.com",
       "Accept": "application/octet-stream"
     })
-  }, DEFAULT_HTTP_TIMEOUTS, httpOptions || {}));
+  }, SEARCH_HTTP_TIMEOUTS, httpOptions || {}));
   // 正常响应是「按 21 字节 XOR 后再 base64」；限流/报错时服务端可能回 base64 明文或原始 JSON 文本，
   // 三种形态依次尝试解析，避免解密异常把明文错误吞掉。
   const candidates = [];
@@ -325,7 +330,7 @@ export function postMusicuDesktopSigned(module, method, param, httpOptions) {
       "User-Agent": "Mozilla/5.0",
       "Referer": "https://y.qq.com/"
     })
-  }, DEFAULT_HTTP_TIMEOUTS, httpOptions || {}));
+  }, SEARCH_HTTP_TIMEOUTS, httpOptions || {}));
   return JSON.parse(text);
 }
 
