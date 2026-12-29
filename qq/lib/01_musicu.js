@@ -2,14 +2,7 @@ import { ag1EncryptBase64, ag1DecryptBase64ToText } from "./03_ag1.js";
 
 export const QQ_MUSICU_API_URL = "https://u.y.qq.com/cgi-bin/musicu.fcg";
 export const QQ_MUSICS_API_URL = "https://u.y.qq.com/cgi-bin/musics.fcg";
-// u.y.qq.com 无签名时可能返回 code 2001，shu6 作为备用桌面入口
-export const QQ_MUSICU_DESKTOP_URL = "https://shu6.y.qq.com/cgi-bin/musicu.fcg";
-const QQ_CLIENT_SEARCH_URL = "https://shc.y.qq.com/soso/fcgi-bin/client_search_cp";
-const QQ_WEB_SEARCH_URL = "https://c.y.qq.com/soso/fcgi-bin/search_for_qq_cp";
-const DEFAULT_HTTP_TIMEOUTS = {
-  connectTimeoutMs: 2000,
-  readTimeoutMs: 3500
-};
+// 歌词接口（musicu.fcg）沿用 Android lite comm 字段，与搜索路线互不影响
 const QQ_MUSICU_COMM = {
   ct: "11",
   cv: "1003006",
@@ -19,12 +12,113 @@ const QQ_MUSICU_COMM = {
   tmeAppID: "qqmusiclight",
   nettype: "NETWORK_WIFI"
 };
+const QQ_CLIENT_SEARCH_URL = "https://shc.y.qq.com/soso/fcgi-bin/client_search_cp";
+const QQ_WEB_SEARCH_URL = "https://c.y.qq.com/soso/fcgi-bin/search_for_qq_cp";
+const DEFAULT_HTTP_TIMEOUTS = {
+  connectTimeoutMs: 2000,
+  readTimeoutMs: 3500
+};
 export const QQ_DESKTOP_COMM = {
   ct: "19",
   cv: "1873",
   uin: "0",
   tmeAppID: "qqmusic"
 };
+
+// 可选登录态：配置 cookie（含 uin / qm_keyst）后匿名搜索的 2001 限流会明显宽松。
+// 未配置时保持 uin:"0" 匿名行为，与旧版完全一致。
+let sessionCookie = "";
+let sessionUin = "";
+
+export function configureSession(config) {
+  const cfg = config || {};
+  const cookie = String(cfg.cookie == null ? "" : cfg.cookie).trim();
+  let uin = String(cfg.uin == null ? "" : cfg.uin).trim();
+  if (!uin && cookie) {
+    const matched = /(?:^|;\s*)uin=o?(\d+)/i.exec(cookie);
+    if (matched) uin = matched[1];
+  }
+  sessionCookie = cookie;
+  sessionUin = uin.replace(/\D/g, "");
+}
+
+export function sessionCacheTag() {
+  return sessionUin || "0";
+}
+
+function desktopComm() {
+  return sessionUin ? Object.assign({}, QQ_DESKTOP_COMM, { uin: sessionUin }) : QQ_DESKTOP_COMM;
+}
+
+function sessionHeaders(headers) {
+  return sessionCookie ? Object.assign({}, headers, { "Cookie": sessionCookie }) : headers;
+}
+
+// 匿名搜索配额：命中 2001 后进入冷却（60s 起，逐次翻倍，上限 3 分钟），冷却期内只走 client
+const SEARCH_QUOTA_KEY = "qq.search.quota.v1";
+const QUOTA_BASE_MS = 60 * 1000;
+const QUOTA_MAX_MS = 3 * 60 * 1000;
+let quotaUntil = 0;
+let quotaStep = 0;
+let quotaLoaded = false;
+
+function loadQuota() {
+  if (quotaLoaded) return;
+  quotaLoaded = true;
+  try {
+    const stored = Platform.cache && Platform.cache.get(SEARCH_QUOTA_KEY);
+    if (stored) {
+      const text = String(stored);
+      const sep = text.indexOf("|");
+      if (sep > 0) {
+        quotaUntil = Number(text.slice(0, sep)) || 0;
+        quotaStep = Number(text.slice(sep + 1)) || 0;
+      }
+    }
+  } catch (_) {}
+}
+
+function saveQuota() {
+  try {
+    if (Platform.cache) {
+      Platform.cache.set(SEARCH_QUOTA_KEY, String(quotaUntil) + "|" + String(quotaStep), QUOTA_MAX_MS);
+    }
+  } catch (_) {}
+}
+
+export function isQuotaLimited() {
+  loadQuota();
+  return Date.now() < quotaUntil;
+}
+
+export function quotaRemainingMs() {
+  loadQuota();
+  return Math.max(0, quotaUntil - Date.now());
+}
+
+export function noteQuotaLimited() {
+  loadQuota();
+  quotaStep = Math.min(quotaStep + 1, 8);
+  const span = Math.min(QUOTA_BASE_MS * Math.pow(2, quotaStep - 1), QUOTA_MAX_MS);
+  quotaUntil = Date.now() + span;
+  saveQuota();
+}
+
+export function noteQuotaOk() {
+  loadQuota();
+  if (!quotaStep && !quotaUntil) return;
+  quotaStep = 0;
+  quotaUntil = 0;
+  saveQuota();
+}
+
+// req_0.code=2001 与 root 级 code=2001 都算命中限流
+export function isMusicuRateLimited(response) {
+  if (!response || typeof response !== "object") return false;
+  const reqCode = response.req_0 && response.req_0.code != null ? Number(response.req_0.code) : 0;
+  const rootCode = response.code != null ? Number(response.code) : 0;
+  return reqCode === 2001 || rootCode === 2001;
+}
 
 const ZZC_PART_1_INDEXES = [23, 14, 6, 36, 16, 40, 7, 19];
 const ZZC_PART_2_INDEXES = [16, 1, 32, 12, 19, 27, 8, 5];
@@ -189,56 +283,50 @@ function postMusicuAt(url, comm, module, method, param, httpOptions) {
   return JSON.parse(text);
 }
 
-// 携带 zzc 签名与 ag-1（AES-128-GCM）请求体加密的 musics.fcg 入口
-export function postMusicuDesktopAg1(module, method, param, httpOptions) {
-  const body = buildMusicuBody(QQ_DESKTOP_COMM, module, method, param);
-  const url = QQ_MUSICS_API_URL + "?encoding=ag-1&sign=" + zzcSign(body);
-  const encryptedBody = ag1EncryptBase64(body);
-  const respBase64 = Platform.http.postBytes(url, encryptedBody, Object.assign({
-    contentType: "text/plain",
-    headers: {
-      "User-Agent": "Mozilla/5.0",
-      "Referer": "https://y.qq.com/",
-      "Origin": "https://y.qq.com",
-      "Accept": "application/octet-stream"
-    }
-  }, DEFAULT_HTTP_TIMEOUTS, httpOptions || {}));
-  const decrypted = ag1DecryptBase64ToText(respBase64);
-  try {
-    return JSON.parse(decrypted);
-  } catch (_) {
-    // 若服务端直接返回明文错误 JSON，则兜底按原文解析
-    return JSON.parse(Platform.base64.decodeText(respBase64));
-  }
-}
-
-// 携带 zzc 签名的 musics.fcg 桌面搜索入口，避免无签名 musicu.fcg 触发 req_0.code=2001 风控
-export function postMusicuDesktopSigned(module, method, param, httpOptions) {
-  const body = buildMusicuBody(QQ_DESKTOP_COMM, module, method, param);
-  const url = QQ_MUSICS_API_URL + "?sign=" + zzcSign(body);
-  const text = Platform.http.postText(url, body, Object.assign({
-    contentType: "application/json; charset=utf-8",
-    headers: {
-      "User-Agent": "Mozilla/5.0",
-      "Referer": "https://y.qq.com/"
-    }
-  }, DEFAULT_HTTP_TIMEOUTS, httpOptions || {}));
-  return JSON.parse(text);
-}
-
+// 歌词接口使用的无签名 musicu.fcg 入口
 export function postMusicu(module, method, param, httpOptions) {
   return postMusicuAt(QQ_MUSICU_API_URL, QQ_MUSICU_COMM, module, method, param, httpOptions);
 }
 
-export function postMusicuDesktopPrimary(module, method, param, httpOptions) {
-  return postMusicuAt(QQ_MUSICU_API_URL, QQ_DESKTOP_COMM, module, method, param, httpOptions);
+// 携带 zzc 签名与 ag-1（AES-128-GCM）请求体加密的 musics.fcg 入口
+export function postMusicuDesktopAg1(module, method, param, httpOptions) {
+  const body = buildMusicuBody(desktopComm(), module, method, param);
+  const url = QQ_MUSICS_API_URL + "?encoding=ag-1&sign=" + zzcSign(body);
+  const encryptedBody = ag1EncryptBase64(body);
+  const respBase64 = Platform.http.postBytes(url, encryptedBody, Object.assign({
+    contentType: "text/plain",
+    headers: sessionHeaders({
+      "User-Agent": "Mozilla/5.0",
+      "Referer": "https://y.qq.com/",
+      "Origin": "https://y.qq.com",
+      "Accept": "application/octet-stream"
+    })
+  }, DEFAULT_HTTP_TIMEOUTS, httpOptions || {}));
+  // 正常响应是「按 21 字节 XOR 后再 base64」；限流/报错时服务端可能回 base64 明文或原始 JSON 文本，
+  // 三种形态依次尝试解析，避免解密异常把明文错误吞掉。
+  const candidates = [];
+  try { candidates.push(ag1DecryptBase64ToText(respBase64)); } catch (_) {}
+  try { candidates.push(Platform.base64.decodeText(respBase64)); } catch (_) {}
+  candidates.push(String(respBase64 == null ? "" : respBase64));
+  let lastError = null;
+  for (let i = 0; i < candidates.length; i++) {
+    try { return JSON.parse(candidates[i]); } catch (error) { lastError = error; }
+  }
+  throw lastError || new Error("ag-1 response not parseable");
 }
 
-export function postMusicuDesktop(module, method, param, httpOptions) {
-  return postMusicuAt(QQ_MUSICU_DESKTOP_URL, QQ_DESKTOP_COMM, module, method, param, Object.assign({
-    connectTimeoutMs: 2000,
-    readTimeoutMs: 3500
-  }, httpOptions || {}));
+// 携带 zzc 签名的 musics.fcg 桌面搜索入口（明文）
+export function postMusicuDesktopSigned(module, method, param, httpOptions) {
+  const body = buildMusicuBody(desktopComm(), module, method, param);
+  const url = QQ_MUSICS_API_URL + "?sign=" + zzcSign(body);
+  const text = Platform.http.postText(url, body, Object.assign({
+    contentType: "application/json; charset=utf-8",
+    headers: sessionHeaders({
+      "User-Agent": "Mozilla/5.0",
+      "Referer": "https://y.qq.com/"
+    })
+  }, DEFAULT_HTTP_TIMEOUTS, httpOptions || {}));
+  return JSON.parse(text);
 }
 
 // 客户端新版 JSON 搜索接口（new_json=1 返回结构与 musicu 一致，不受 musicu 2001 风控影响）
@@ -246,10 +334,10 @@ export function getClientSearch(query, page, pageSize, httpOptions) {
   const url = QQ_CLIENT_SEARCH_URL + "?format=json&aggr=1&cr=1&new_json=1&w=" + encodeURIComponent(String(query || "")) +
     "&n=" + Number(pageSize || 20) + "&p=" + Number(page || 1);
   const text = Platform.http.getText(url, Object.assign({
-    headers: {
+    headers: sessionHeaders({
       "User-Agent": "Mozilla/5.0",
       "Referer": "https://y.qq.com/"
-    },
+    }),
     connectTimeoutMs: 2500,
     readTimeoutMs: 6000
   }, httpOptions || {}));
@@ -261,10 +349,10 @@ export function getWebSearch(query, page, pageSize, httpOptions) {
   const url = QQ_WEB_SEARCH_URL + "?format=json&aggr=1&w=" + encodeURIComponent(String(query || "")) +
     "&n=" + Number(pageSize || 20) + "&p=" + Number(page || 1);
   const text = Platform.http.getText(url, Object.assign({
-    headers: {
+    headers: sessionHeaders({
       "User-Agent": "Mozilla/5.0",
       "Referer": "https://y.qq.com/"
-    },
+    }),
     connectTimeoutMs: 1500,
     readTimeoutMs: 2500
   }, httpOptions || {}));

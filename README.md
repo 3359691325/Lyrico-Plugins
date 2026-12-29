@@ -43,6 +43,42 @@ https://github.com/Replica0110/Lyrico-Plugins/releases/latest/download/catalog.j
 
 使用问题见 [使用说明](https://replica0110.github.io/Lyrico/plugins/using.html)，异常请通过 [Issues](https://github.com/Replica0110/Lyrico-Plugins/issues) 反馈。
 
+## QQ 音乐搜索接口：限流分析与规避（v0.6.7）
+
+### 现象
+
+匿名搜索时 `desktop-ag1` / `desktop-signed` 会一起返回 `req_0.code=2001`，插件只能掉到 2–4 秒的 `client` 路线，表现为「时不时卡一下」「切歌后搜不出结果」。
+
+### 实测（同一出口 IP、`uin:"0"`、keyword=周杰伦、每页 20 首）
+
+| 路线 | 端点 / 形态 | 实测结果 |
+| --- | --- | --- |
+| desktop-ag1 | `u.y.qq.com/cgi-bin/musics.fcg?encoding=ag-1&sign=zzc…`（AES-128-GCM 请求体） | 200，`root=0 req0=0`，20 首，响应 103 KB，21 字节 XOR 解密正常 |
+| desktop-signed | `u.y.qq.com/cgi-bin/musics.fcg?sign=zzc…` | 200，400–700 ms，`req0=0` 20 首 |
+| desktop-uy | `u.y.qq.com/cgi-bin/musicu.fcg`（无签名） | 前 3 次成功，第 4 次起 `req0=2001` |
+| lite-uy | 同端点 + lite comm（`v=1003006`） | 4/4 全部 `req0=2001`（已失效） |
+| desktop-shu6 | `shu6.y.qq.com/cgi-bin/musicu.fcg` | TLS 握手超时，约 7 s 才失败 |
+| client | `shc.y.qq.com/soso/fcgi-bin/client_search_cp?new_json=1` | 1.3–4.4 s，`code=0`，连发 5/5 稳定 |
+| web | `c.y.qq.com/soso/fcgi-bin/search_for_qq_cp` | HTTP 500（已失效） |
+| metadata | `musicu.fcg` 批量详情 `s0..a0` | 507 ms 可用，但与搜索共用同一限流桶 |
+
+### 结论
+
+1. `req_0.code=2001` 是**匿名（`uin:"0"`）短窗口配额**：实测约「3 次突发 + 之后每分钟放行 1 个请求」，并按网关节点抖动。`sign` / `ag-1` 只影响触发快慢，一旦触发就是 IP 级共享，`ag1`、`signed` 会一起 2001。
+2. `sign` 确实被校验：换成错误的 `zzc0000000000000` 会得到 HTTP 200 空 body。
+3. 恢复不是干净的 2 分钟窗口。每 20 s 探测一次得到：`20s 2001 → 40s OK → 61s 2001 → 81s 2001 → 102s OK → 122s 2001 → 142s 2001 → 163s OK`。
+4. 旧版把「一次 2001 拿去重试 + 7 条路线顺着打一遍」，会立刻把配额打穿、冷却更长；`shu6`（TLS 超时）、`lite-uy`（永远 2001）、`web`（500）三条死路还在白烧时间与配额。
+5. `metadata` 详情走无签名 `musicu.fcg`，和搜索共用同一配额桶；改用 `musics.fcg?sign=zzc…` 同样可用（实测 200，`s0=0` 带 `data.info`）。
+
+### v0.6.7 的规避策略
+
+- **路线收敛**：`desktop-ag1 → desktop-signed → client → web`，删除 `desktop-uy` / `lite-uy` / `desktop-shu6`。
+- **全局 2001 冷却**：`req_0.code` 或 root 级 `code` 为 2001 立即进入冷却（60 s 起、逐次翻倍、上限 3 分钟）；冷却期内只走 `client`，且不发 metadata 请求；2001 不再重试，一次就切下一档。
+- **搜索结果缓存 60 s**：key 为 `uin.pageSize.page.keyword`（内存 + `Platform.cache`），翻页回退、重复搜索、封面搜索全部复用，不再重复消耗配额。
+- **metadata 走签名通道**：优先 `musics.fcg?sign=zzc…`，再退 `musicu.fcg`；冷却期内跳过网络、只应用已缓存字段。
+- **可选登录态**：新增 `cookie` 配置（含 `uin` / `qm_keyst`），`comm.uin` 改用真实 uin 并带 `Cookie`，配额明显高于匿名；留空则保持原匿名行为。
+- **ag-1 响应解析加固**：明文 / base64 / XOR 密文三种形态依次尝试，解密异常不再吞掉服务端返回的明文错误 JSON。
+
 ## 免责声明
 
 本仓库插件仅用于个人学习与技术交流，禁止用于任何商业用途。插件仅在本地运行时调用第三方公开或非公开接口获取歌曲信息、歌词与封面，不存储、不分发任何资源，亦不提供音频播放与下载服务；所有内容版权归原平台及权利人所有。使用风险由使用者自行承担，如涉及侵权请通过 [Issues](https://github.com/Replica0110/Lyrico-Plugins/issues) 联系处理。

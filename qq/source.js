@@ -1,4 +1,4 @@
-import { postMusicu, postMusicuDesktopAg1, postMusicuDesktopSigned, postMusicuDesktopPrimary, postMusicuDesktop, getClientSearch, getWebSearch, randomSearchId } from "./lib/01_musicu.js";
+import { postMusicu, postMusicuDesktopAg1, postMusicuDesktopSigned, getClientSearch, getWebSearch, configureSession, sessionCacheTag, isQuotaLimited, noteQuotaLimited, noteQuotaOk, isMusicuRateLimited } from "./lib/01_musicu.js";
 import { enrichMetadata } from "./lib/02_metadata.js";
 
 const QRC_KEY = "!@#)(*$%123ZXC!@!@#)(NHL";
@@ -133,10 +133,14 @@ function normalizeWebSong(item) {
   };
 }
 
-const SEARCH_ROUTE_CACHE_KEY = "qq.search.route.v5";
+const SEARCH_ROUTE_CACHE_KEY = "qq.search.route.v6";
 const SEARCH_ROUTE_TTL = 2 * 60 * 1000;
+const SEARCH_RESULT_CACHE_PREFIX = "qq.search.result.v1.";
+const SEARCH_RESULT_TTL = 60 * 1000;
+const MUSICU_ROUTES = ["desktop-ag1", "desktop-signed"];
 let cachedSearchRoute = null;
 let cachedSearchRouteUntil = 0;
+const searchResultMemory = new Map();
 
 function getPreferredSearchRoute() {
   if (cachedSearchRoute && cachedSearchRouteUntil > Date.now()) {
@@ -179,24 +183,47 @@ function setPreferredSearchRoute(route) {
   } catch (_) {}
 }
 
+// 搜索结果缓存：翻页回退、重复搜索和封面搜索复用同一份结果，不再重复消耗匿名配额
+function resultCacheKey(keyword, page, pageSize) {
+  return SEARCH_RESULT_CACHE_PREFIX + sessionCacheTag() + "." + pageSize + "." + page + "." + keyword;
+}
+
+function getCachedSearchResult(key) {
+  const entry = searchResultMemory.get(key);
+  if (entry && entry.until > Date.now()) return entry.songs;
+  searchResultMemory.delete(key);
+  try {
+    const stored = Platform.cache && Platform.cache.get(key);
+    if (stored) {
+      const parsed = JSON.parse(String(stored));
+      if (parsed && parsed.until > Date.now() && Array.isArray(parsed.songs)) {
+        searchResultMemory.set(key, parsed);
+        return parsed.songs;
+      }
+    }
+  } catch (_) {}
+  return null;
+}
+
+function setCachedSearchResult(key, songs) {
+  const entry = { until: Date.now() + SEARCH_RESULT_TTL, songs: songs };
+  searchResultMemory.set(key, entry);
+  try {
+    if (Platform.cache) Platform.cache.set(key, JSON.stringify(entry), SEARCH_RESULT_TTL);
+  } catch (_) {}
+}
+
 export function searchSongs(request) {
   const startedAt = Date.now();
   const page = Number(request.page || 1);
   const pageSize = Number(request.pageSize || 20);
   const query = String(request.keyword || "");
+  configureSession(request.config || {});
 
-  const liteParam = {
-    search_id: randomSearchId(),
-    remoteplace: "search.android.keyboard",
-    query: query,
-    search_type: 0,
-    num_per_page: pageSize,
-    page_num: page,
-    highlight: 0,
-    nqc_flag: 0,
-    page_id: 1,
-    grp: 1
-  };
+  const cacheKey = resultCacheKey(query, page, pageSize);
+  const cachedSongs = getCachedSearchResult(cacheKey);
+  if (cachedSongs) return enrichMetadata(cachedSongs, request, startedAt);
+
   const desktopParam = {
     grp: 1,
     num_per_page: pageSize,
@@ -205,8 +232,8 @@ export function searchSongs(request) {
     search_type: 0
   };
 
-  let uyRateLimited = false;
   const routeReasons = {};
+  let quotaBlocked = isQuotaLimited();
 
   function summarizeMusicuEmpty(response) {
     if (!response || typeof response !== "object") return "invalid";
@@ -222,62 +249,32 @@ export function searchSongs(request) {
     return "err=" + (msg.length > 60 ? msg.slice(0, 60) + "..." : msg);
   }
 
-  // u.y.qq.com 响应最快但部分负载均衡节点会间歇返回 req_0.code=2001，遇 2001 重试一次即可
-  function runMusicuWith2001Retry(routeName, invoke, maxRetries) {
-    let saw2001 = false;
-    let lastReason = "empty";
-    for (let attempt = 0; attempt <= maxRetries; attempt++) {
-      const response = invoke();
-      const songs = extractMusicuSongs(response);
-      if (songs.length) return songs;
-      lastReason = summarizeMusicuEmpty(response);
-      const reqCode = Number(((response || {}).req_0 || {}).code || 0);
-      if (reqCode !== 2001) {
-        routeReasons[routeName] = lastReason;
-        return [];
-      }
-      saw2001 = true;
+  // 匿名配额实测只有 3 次突发，遇 2001 重试只会把冷却拉长，这里一次 2001 就直接切下一档
+  function runMusicuRoute(routeName, invoke) {
+    const response = invoke();
+    const songs = extractMusicuSongs(response);
+    if (songs.length) {
+      noteQuotaOk();
+      return songs;
     }
-    if (saw2001) uyRateLimited = true;
-    routeReasons[routeName] = lastReason;
+    routeReasons[routeName] = summarizeMusicuEmpty(response);
+    if (isMusicuRateLimited(response)) {
+      quotaBlocked = true;
+      noteQuotaLimited();
+    }
     return [];
   }
 
-  // 优先走携带 zzc 签名的 u.y.qq.com/cgi-bin/musics.fcg（避开无签名 2001 风控），再依次回退其他路线并记忆近期有效路线
   const routeMap = {
     "desktop-ag1": function() {
-      return runMusicuWith2001Retry("desktop-ag1", function() {
+      return runMusicuRoute("desktop-ag1", function() {
         return postMusicuDesktopAg1("music.search.SearchCgiService", "DoSearchForQQMusicDesktop", desktopParam);
-      }, 1);
+      });
     },
     "desktop-signed": function() {
-      return runMusicuWith2001Retry("desktop-signed", function() {
+      return runMusicuRoute("desktop-signed", function() {
         return postMusicuDesktopSigned("music.search.SearchCgiService", "DoSearchForQQMusicDesktop", desktopParam);
-      }, 1);
-    },
-    "desktop-uy": function() {
-      if (uyRateLimited) {
-        routeReasons["desktop-uy"] = "skip-2001";
-        return [];
-      }
-      return runMusicuWith2001Retry("desktop-uy", function() {
-        return postMusicuDesktopPrimary("music.search.SearchCgiService", "DoSearchForQQMusicDesktop", desktopParam);
-      }, 0);
-    },
-    "lite-uy": function() {
-      if (uyRateLimited) {
-        routeReasons["lite-uy"] = "skip-2001";
-        return [];
-      }
-      return runMusicuWith2001Retry("lite-uy", function() {
-        return postMusicu("music.search.SearchCgiService", "DoSearchForQQMusicLite", liteParam);
-      }, 0);
-    },
-    "desktop-shu6": function() {
-      const response = postMusicuDesktop("music.search.SearchCgiService", "DoSearchForQQMusicDesktop", desktopParam);
-      const songs = extractMusicuSongs(response);
-      if (!songs.length) routeReasons["desktop-shu6"] = summarizeMusicuEmpty(response);
-      return songs;
+      });
     },
     client: function() {
       const response = getClientSearch(query, page, pageSize);
@@ -300,11 +297,13 @@ export function searchSongs(request) {
       return list;
     }
   };
-  const baseOrder = ["desktop-ag1", "desktop-signed", "desktop-uy", "lite-uy", "desktop-shu6", "client", "web"];
+  // desktop-uy / lite-uy / desktop-shu6 / web 实测已经不可用（永远 2001、TLS 超时、HTTP 500），只保留真正能出结果的路线
+  const baseOrder = ["desktop-ag1", "desktop-signed", "client", "web"];
   const preferred = getPreferredSearchRoute();
-  const order = preferred && routeMap[preferred]
+  let order = preferred && routeMap[preferred]
     ? [preferred].concat(baseOrder.filter(name => name !== preferred))
-    : baseOrder;
+    : baseOrder.slice();
+  if (quotaBlocked) order = order.filter(name => MUSICU_ROUTES.indexOf(name) < 0);
 
   let networkOk = false;
   let lastError = null;
@@ -312,6 +311,11 @@ export function searchSongs(request) {
 
   for (let i = 0; i < order.length; i++) {
     const name = order[i];
+    if (MUSICU_ROUTES.indexOf(name) >= 0 && isQuotaLimited()) {
+      routeReasons[name] = "skip-quota";
+      routeNotes.push(name + ":skip-quota");
+      continue;
+    }
     try {
       const songs = expandSongVersions(routeMap[name](), request, name === "web" ? normalizeWebSong : null);
       networkOk = true;
@@ -322,9 +326,10 @@ export function searchSongs(request) {
             : (preferred === name ? " cached=1" : "");
           Platform.log.warn("QQ", "search fallback route=" + name + " elapsedMs=" + (Date.now() - startedAt) + suffix);
         }
-        if (name === "desktop-ag1" || name !== preferred) {
+        if (name === "desktop-ag1" || (name !== preferred && !quotaBlocked)) {
           setPreferredSearchRoute(name);
         }
+        setCachedSearchResult(cacheKey, songs);
         return enrichMetadata(songs, request, startedAt);
       }
       const reason = routeReasons[name] || "empty";

@@ -39,7 +39,8 @@ test('QQ ESM exports search and cover callbacks with shared API and metadata mod
     assert.match(songs[0].picUrl, /album-mid\.jpg$/);
     if (callback === 'searchSongs') assert.equal(songs[0].fields.album_artist, 'Album Artist');
   }
-  assert.equal(requests.length, 3);
+  // searchSongs = ag-1(抛错) -> signed 搜索 + metadata 详情 = 2 次请求；searchCovers 命中结果缓存不再发请求
+  assert.equal(requests.length, 2);
   assert.equal(runtime.context.searchSongs, undefined);
 });
 
@@ -241,7 +242,7 @@ test('QQ metadata enrichment recalculates timeout against deadline and skips bac
 });
 
 
-test('QQ fallback search route expires after fixed 2m window without sliding and logs failure reasons', async () => {
+test('QQ anonymous 2001 enters shared cooldown, skips signed route, falls back to client and reuses cached results', async () => {
   const plugin = await loadPlugin(root);
   const runtime = await createRuntime(plugin);
 
@@ -250,6 +251,7 @@ test('QQ fallback search route expires after fixed 2m window without sliding and
 
   let ag1Healthy = false;
   let ag1Calls = 0;
+  let signedCalls = 0;
   let clientCalls = 0;
   const warnings = [];
   runtime.context.Platform.log.warn = (tag, message) => {
@@ -277,7 +279,10 @@ test('QQ fallback search route expires after fixed 2m window without sliding and
       }
     })).toString('base64');
   };
-  runtime.context.Platform.http.postText = () => JSON.stringify({ code: 0, req_0: { code: 2001 } });
+  runtime.context.Platform.http.postText = () => {
+    signedCalls++;
+    return JSON.stringify({ code: 0, req_0: { code: 2001 } });
+  };
   runtime.context.Platform.http.getText = () => {
     clientCalls++;
     return JSON.stringify({
@@ -295,36 +300,37 @@ test('QQ fallback search route expires after fixed 2m window without sliding and
     });
   };
 
-  // 1st search: ag-1 returns 2001 -> falls back to client and logs reasons
+  // 1st search: ag-1 returns 2001 -> shared cooldown, signed route skipped, falls back to client
   const first = JSON.parse((await runtime.call('searchSongs', {
     keyword: 'Test', page: 1, pageSize: 5, metadata: false, config: {}
   })).raw);
   assert.equal(first[0].id, '502');
+  assert.equal(ag1Calls, 1);
+  assert.equal(signedCalls, 0);
   assert.equal(clientCalls, 1);
   assert.match(warnings[0], /search fallback route=client/);
-  assert.match(warnings[0], /reasons=desktop-ag1:req=2001/);
+  assert.match(warnings[0], /reasons=desktop-ag1:req=2001,desktop-signed:skip-quota/);
 
-  // 2nd search at +90s (within 2m): uses cached client without calling ag-1 or sliding TTL
-  now += 90_000;
-  const ag1CallsBeforeSecond = ag1Calls;
+  // 2nd search at +30s (inside the 60s result cache): served from cache without any request
+  now += 30_000;
   const second = JSON.parse((await runtime.call('searchSongs', {
     keyword: 'Test', page: 1, pageSize: 5, metadata: false, config: {}
   })).raw);
   assert.equal(second[0].id, '502');
-  assert.equal(ag1Calls, ag1CallsBeforeSecond);
-  assert.equal(clientCalls, 2);
-  assert.match(warnings[1], /search fallback route=client .*cached=1/);
+  assert.equal(ag1Calls, 1);
+  assert.equal(signedCalls, 0);
+  assert.equal(clientCalls, 1);
 
-  // 3rd search at +40s (130s total > 120s fixed window): probes ag-1 again and recovers
-  now += 40_000;
+  // 3rd search at +35s (65s total): cache expired and cooldown (60s) over -> probes ag-1 and recovers
+  now += 35_000;
   ag1Healthy = true;
   const third = JSON.parse((await runtime.call('searchSongs', {
     keyword: 'Test', page: 1, pageSize: 5, metadata: false, config: {}
   })).raw);
   assert.equal(third[0].id, '501');
-  assert.equal(ag1Calls, ag1CallsBeforeSecond + 1);
-  assert.equal(clientCalls, 2);
-  assert.equal(warnings.length, 2);
+  assert.equal(ag1Calls, 2);
+  assert.equal(clientCalls, 1);
+  assert.equal(warnings.length, 1);
 });
 
 async function getLyrics(data) {

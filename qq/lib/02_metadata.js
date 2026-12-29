@@ -1,4 +1,4 @@
-import { QQ_DESKTOP_COMM, QQ_MUSICU_API_URL, QQ_MUSICU_DESKTOP_URL } from "./01_musicu.js";
+import { QQ_DESKTOP_COMM, QQ_MUSICU_API_URL, QQ_MUSICS_API_URL, zzcSign, isQuotaLimited, noteQuotaLimited, isMusicuRateLimited } from "./01_musicu.js";
 
 // 补全只消费结构化详情；三个插件单独打包，因此各自包含此工具。
 const METADATA_HOST_TTL = 10 * 60 * 1000;
@@ -59,11 +59,13 @@ const Metadata = {
     return [...new Set(songs.slice(0, limit).map(key).filter(Boolean))];
   },
   hostOrder() {
-    // 详情接口在 u.y.qq.com 不受海外 2001 限制且响应显著快于 shu6，优先使用并支持回退。
-    const preferred = this.get("host");
-    return preferred === QQ_MUSICU_DESKTOP_URL
-      ? [QQ_MUSICU_DESKTOP_URL, QQ_MUSICU_API_URL]
-      : [QQ_MUSICU_API_URL, QQ_MUSICU_DESKTOP_URL];
+    // 详情请求优先走带 zzc 签名的 musics.fcg（实测 200，且不额外消耗匿名 musicu 配额），
+    // 再退到无签名 musicu.fcg；shu6 实测 TLS 握手超时，已移除。
+    const preferred = this.get("channel");
+    const channels = ["signed", "musicu"];
+    return channels.indexOf(preferred) > 0
+      ? [preferred].concat(channels.filter(name => name !== preferred))
+      : channels;
   },
   requestOptions(deadline) {
     const remaining = deadline - Date.now();
@@ -90,11 +92,13 @@ const Metadata = {
 
 export function enrichMetadata(songs, request, startedAt) {
   if (!Metadata.enabled(request)) return songs;
+  // 2001 冷却期内不再发详情请求，避免把匿名配额继续打穿（已缓存的字段照常补上）
+  const skipNetwork = isQuotaLimited();
   const songKey = song => (song.internal || {}).songMid || "";
   const albumKey = song => (song.internal || {}).albumMid || "";
   const mids = Metadata.select(songs, songKey, 5).filter(mid => !Metadata.get("song." + mid));
   const albums = Metadata.select(songs, albumKey, 3).filter(mid => !Metadata.get("album." + mid));
-  if (mids.length || albums.length) {
+  if (!skipNetwork && (mids.length || albums.length)) {
     Metadata.run(startedAt, nextOptions => {
       let pendingMids = mids.slice();
       let pendingAlbums = albums.slice();
@@ -105,6 +109,7 @@ export function enrichMetadata(songs, request, startedAt) {
       for (let h = 0; h < hosts.length && (pendingMids.length || pendingAlbums.length); h++) {
         const options = nextOptions();
         if (!options) break;
+        if (isQuotaLimited()) break;
 
         const body = { comm: QQ_DESKTOP_COMM };
         pendingMids.forEach((mid, i) => {
@@ -120,12 +125,20 @@ export function enrichMetadata(songs, request, startedAt) {
           };
         });
 
-        const url = hosts[h];
+        const channel = hosts[h];
+        const bodyText = JSON.stringify(body);
+        const url = channel === "signed"
+          ? QQ_MUSICS_API_URL + "?sign=" + zzcSign(bodyText)
+          : QQ_MUSICU_API_URL;
         try {
-          const root = JSON.parse(Platform.http.postText(url, JSON.stringify(body), Object.assign({
+          const root = JSON.parse(Platform.http.postText(url, bodyText, Object.assign({
             contentType: "application/json; charset=utf-8",
             headers: { "User-Agent": "Mozilla/5.0", "Referer": "https://y.qq.com/" }
           }, options)));
+          if (isMusicuRateLimited(root)) {
+            noteQuotaLimited();
+            throw new Error("QQ metadata rate limited: code=2001");
+          }
           if (root.code != null && Number(root.code) !== 0) {
             throw new Error("QQ metadata root rejected: code=" + root.code);
           }
@@ -162,7 +175,7 @@ export function enrichMetadata(songs, request, startedAt) {
           if (hostSucceeded > 0) {
             totalSucceeded += hostSucceeded;
             if (!pendingMids.length && !pendingAlbums.length) {
-              Metadata.set("host", url, METADATA_HOST_TTL);
+              Metadata.set("channel", channel, METADATA_HOST_TTL);
               return true;
             }
           } else {
