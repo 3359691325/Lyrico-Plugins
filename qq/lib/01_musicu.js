@@ -130,9 +130,6 @@ export function sessionCacheTag() {
 export function refreshSessionIfNeeded() {
   const now = Date.now();
   if (!sessionUin || !sessionKey) return false;
-  if (sessionUin && sessionKey) {
-    // 有凭据才继续
-  }
   const stored = loadSessionCache();
   if (stored && stored.uin === sessionUin && stored.until > now + SESSION_REFRESH_MS) return false;
   if (lastRefreshFailAt && (now - lastRefreshFailAt) < SESSION_FAIL_COOLDOWN_MS) return false;
@@ -141,7 +138,8 @@ export function refreshSessionIfNeeded() {
       req1: {
         module: "QQConnectLogin.LoginServer",
         method: "QQLogin",
-        param: { expired_in: 7776000, musicid: sessionUin, musickey: sessionKey }
+        // musicid 必须是数字：传字符串会一直返回 req1.code=10006
+        param: { expired_in: 7776000, musicid: Number(sessionUin), musickey: sessionKey }
       }
     });
     const url = "https://u6.y.qq.com/cgi-bin/musics.fcg?sign=" + zzcSign(body);
@@ -152,16 +150,19 @@ export function refreshSessionIfNeeded() {
       readTimeoutMs: 2500
     });
     const res = JSON.parse(text);
-    const newKey = res && res.req1 && res.req1.data && res.req1.data.musickey;
+    const data = res && res.req1 && res.req1.data;
+    const newKey = data && data.musickey;
     if (newKey) {
       sessionKey = String(newKey);
       sessionCookie = replaceCookieKey(sessionCookie, sessionKey);
-      saveSessionCache(sessionUin, sessionKey, now + 7 * 24 * 3600 * 1000);
-      Platform.log.warn("QQ", "session refresh ok uin=" + sessionUin.substring(0, 2) + "***");
+      // 服务端给出的有效期（实测 keyExpiresIn=259200，3 天）
+      const expiresSec = Number(data.keyExpiresIn) || 259200;
+      saveSessionCache(sessionUin, sessionKey, now + expiresSec * 1000);
+      Platform.log.warn("QQ", "session refresh ok uin=" + sessionUin.substring(0, 2) + "*** expiresH=" + Math.round(expiresSec / 3600));
       return true;
     }
     lastRefreshFailAt = now;
-    Platform.log.warn("QQ", "session refresh failed code=" + ((res && res.req1 && res.req1.code) || "?") + " (该登录态不支持续期，过期后请重新取 Cookie)");
+    Platform.log.warn("QQ", "session refresh failed code=" + ((res && res.req1 && res.req1.code) || "?") + " (Cookie 可能已失效，请重新获取)");
     return false;
   } catch (error) {
     lastRefreshFailAt = now;
