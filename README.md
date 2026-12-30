@@ -187,6 +187,23 @@ data.expired_at    1803438719
 - 刷新时机：缓存里记的过期时间距今不足 24 小时才刷新（3 天有效期 → 大约每 2 天刷一次）。
 - 成功后覆盖 `qm_keyst` / `qqmusic_key` 并写入 `Platform.cache`（`qq.session.v1`），插件后续请求自动使用新 key；失败 24 小时后再试。
 
+### v0.6.20 超过 3 天不用也能续期（access_token + openid 兜底）
+
+实测发现 `QQConnectLogin.LoginServer / QQLogin` 除了 `musickey`，也可以用 `access_token + openid` 换票（`musicid` 都传数字）：
+
+| 参数 | req1.code |
+| --- | --- |
+| 坏 musickey / 不带 musickey | 1000 |
+| musickey（有效） | 0，返回新 musickey（keyExpiresIn=259200，3 天） |
+| access_token + openid | 0，返回新 musickey，并且刷新 access_token（expired_at 往后延） |
+| access_token（不带 openid）/ refresh_token | 1000 |
+
+所以停用超过 3 天、musickey 已过期时，只要 Cookie 里有 `psrf_qqaccess_token` + `psrf_qqopenid`（有效期约 60 天），仍能救回：
+
+- 刷新请求现在同时携带 musickey + access_token + openid。
+- 刷新后同步更新 `psrf_qqaccess_token`，缓存 60 天。
+- 缓存里的 key 即使过了 `until` 也优先使用（比设置里那份更年轻）。
+
 ## 免责声明
 
 本仓库插件仅用于个人学习与技术交流，禁止用于任何商业用途。插件仅在本地运行时调用第三方公开或非公开接口获取歌曲信息、歌词与封面，不存储、不分发任何资源，亦不提供音频播放与下载服务；所有内容版权归原平台及权利人所有。使用风险由使用者自行承担，如涉及侵权请通过 [Issues](https://github.com/Replica0110/Lyrico-Plugins/issues) 联系处理。

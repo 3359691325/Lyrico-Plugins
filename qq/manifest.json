@@ -1,8 +1,8 @@
 {
   "id": "com.qqmusic.source",
   "name": "@plugin.name",
-  "versionCode": 32,
-  "versionName": "0.6.19",
+  "versionCode": 33,
+  "versionName": "0.6.20",
   "author": "Replica0110",
   "description": "@plugin.description",
   "apiVersion": 5,
