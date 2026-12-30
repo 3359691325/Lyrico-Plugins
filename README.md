@@ -169,6 +169,21 @@ Lyrico 1.9.0 的插件设置页（Miuix / Salt 两种 UI 都一样）**没有自
 
 新顺序 `desktop-signed → desktop-ag1 → web → client`；`web` 正常返回空列表时也直接结束，不再继续打 `client`。
 
+### v0.6.19 自动续期修好（musicid 要传数字）
+
+根因：`QQConnectLogin.LoginServer / QQLogin` 的 `musicid` 必须是 JSON 数字。之前插件传的是字符串 `"3359691325"`，服务端一律回 `req1.code=10006`；改成 `Number(uin)` 后：
+
+```
+req1.code = 0
+data.musickey      新 key（101 字符）
+data.keyExpiresIn  259200（3 天）
+data.expired_at    1803438719
+新 key 搜索实测 root=0 req_0.code=0（旧 key 同时仍可用一段时间）
+```
+
+- 刷新时机：缓存里记的过期时间距今不足 24 小时才刷新（3 天有效期 → 大约每 2 天刷一次）。
+- 成功后覆盖 `qm_keyst` / `qqmusic_key` 并写入 `Platform.cache`（`qq.session.v1`），插件后续请求自动使用新 key；失败 24 小时后再试。
+
 ## 免责声明
 
 本仓库插件仅用于个人学习与技术交流，禁止用于任何商业用途。插件仅在本地运行时调用第三方公开或非公开接口获取歌曲信息、歌词与封面，不存储、不分发任何资源，亦不提供音频播放与下载服务；所有内容版权归原平台及权利人所有。使用风险由使用者自行承担，如涉及侵权请通过 [Issues](https://github.com/Replica0110/Lyrico-Plugins/issues) 联系处理。
