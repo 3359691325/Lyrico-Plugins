@@ -139,6 +139,7 @@ const SEARCH_RESULT_CACHE_PREFIX = "qq.search.result.v1.";
 const SEARCH_RESULT_TTL = 300 * 1000;
 const SEARCH_BUDGET_MS = 6000;
 const SEARCH_EMPTY_TTL = 30 * 1000;
+const SEARCH_RESULT_MAX_ENTRIES = 200;
 
 function configSummary(config) {
   const cfg = config || {};
@@ -197,8 +198,12 @@ function setPreferredSearchRoute(route) {
 }
 
 // 搜索结果缓存：翻页回退、重复搜索和封面搜索复用同一份结果，不再重复消耗匿名配额
-function resultCacheKey(keyword, page, pageSize) {
-  return SEARCH_RESULT_CACHE_PREFIX + sessionCacheTag() + "." + pageSize + "." + page + "." + keyword;
+function resultCacheKey(keyword, page, pageSize, request) {
+  const cfg = (request && request.config) || {};
+  const cover = String(cfg.cover_size || "500");
+  const rg = cfg.replaygain === false || cfg.replaygain === "false" ? "0" : "1";
+  const sep = String((request && request.separator) || "/");
+  return SEARCH_RESULT_CACHE_PREFIX + sessionCacheTag() + "." + cover + "." + rg + "." + sep + "." + pageSize + "." + page + "." + keyword;
 }
 
 function getCachedSearchResult(key) {
@@ -209,7 +214,11 @@ function getCachedSearchResult(key) {
 }
 
 function setCachedSearchResult(key, songs, ttl) {
-  // 短缓存只放内存：避免每次搜索都 JSON.stringify 20 首结果并写一次 Platform.cache
+  // 短缓存只放内存并限制条目上限，避免长期批处理时无限增长
+  if (!searchResultMemory.has(key) && searchResultMemory.size >= SEARCH_RESULT_MAX_ENTRIES) {
+    const oldestKey = searchResultMemory.keys().next().value;
+    if (oldestKey !== undefined) searchResultMemory.delete(oldestKey);
+  }
   searchResultMemory.set(key, { until: Date.now() + (ttl || SEARCH_RESULT_TTL), songs: songs });
 }
 
@@ -223,7 +232,7 @@ export function searchSongs(request) {
   // 空关键词永远不会有结果，直接返回，避免白跑 4 条路线（实测 3.7s）
   if (!query.trim()) return [];
 
-  const cacheKey = resultCacheKey(query, page, pageSize);
+  const cacheKey = resultCacheKey(query, page, pageSize, request);
   const cachedSongs = getCachedSearchResult(cacheKey);
   if (cachedSongs) {
     const enrichedCache = enrichMetadata(cachedSongs, request, startedAt);
@@ -241,8 +250,8 @@ export function searchSongs(request) {
   };
 
   const routeReasons = {};
-  // 只在「本次搜索内」出现 2001 才跳过同后端的 signed；跨调用的冷却不再阻止探测 ag1，
-  // 2001 只需 ~170ms 就能判定失败，配额一恢复下次搜索立刻回到 266–410ms 的快路径
+  // 只在「本次搜索内」出现 2001 才跳过同后端的另一条 musicu 路线；
+  // 跨调用冷却不阻止探测主路线，配额恢复后下次搜索即可回到快路径
   let quotaBlocked = false;
 
   function summarizeMusicuEmpty(response) {
@@ -327,7 +336,7 @@ export function searchSongs(request) {
       routeNotes.push(name + ":skip-quota");
       continue;
     }
-    // 上一条 musicu 路线已经确认「服务端就是空结果」（非 2001 限流）时，不再试同后端的 signed
+    // 上一条 musicu 路线已经确认「服务端就是空结果」（非 2001 限流）时，不再重复试同后端另一条路线
     if (MUSICU_ROUTES.indexOf(name) >= 0 && emptyConfirmed) {
       routeReasons[name] = "skip-empty";
       routeNotes.push(name + ":skip-empty");
@@ -367,8 +376,8 @@ export function searchSongs(request) {
       routeNotes.push(name + ":" + reason);
       Platform.log.debug("QQ", name + " search returned no songs (" + reason + ")");
       if (MUSICU_ROUTES.indexOf(name) >= 0) emptyConfirmed = true;
-      // client 正常返回空列表就说明真的没结果（web 实测恒 500），不再继续
-      if (name === "client" || name === "web") break;
+      // client 正常返回空列表说明真的没结果；web 返回空列表时仍继续兜底尝试 client
+      if (name === "client") break;
     } catch (e) {
       lastError = e;
       const reason = formatRouteError(e);

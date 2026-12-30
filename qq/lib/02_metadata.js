@@ -1,4 +1,4 @@
-import { QQ_DESKTOP_COMM, QQ_MUSICU_API_URL, QQ_MUSICS_API_URL, zzcSign, isQuotaLimited, noteQuotaLimited, isMusicuRateLimited } from "./01_musicu.js";
+import { desktopComm, sessionHeaders, QQ_MUSICU_API_URL, QQ_MUSICS_API_URL, zzcSign, isQuotaLimited, noteQuotaLimited, isMusicuRateLimited } from "./01_musicu.js";
 
 // 补全只消费结构化详情；三个插件单独打包，因此各自包含此工具。
 const METADATA_HOST_TTL = 10 * 60 * 1000;
@@ -113,7 +113,7 @@ export function enrichMetadata(songs, request, startedAt) {
         if (!options) break;
         if (isQuotaLimited()) break;
 
-        const body = { comm: QQ_DESKTOP_COMM };
+        const body = { comm: desktopComm() };
         pendingMids.forEach((mid, i) => {
           body["s" + i] = {
             module: "music.pf_song_detail_svr", method: "get_song_detail_yqq",
@@ -135,7 +135,7 @@ export function enrichMetadata(songs, request, startedAt) {
         try {
           const root = JSON.parse(Platform.http.postText(url, bodyText, Object.assign({
             contentType: "application/json; charset=utf-8",
-            headers: { "User-Agent": "Mozilla/5.0", "Referer": "https://y.qq.com/" }
+            headers: sessionHeaders({ "User-Agent": "Mozilla/5.0", "Referer": "https://y.qq.com/" })
           }, options)));
           if (isMusicuRateLimited(root)) {
             noteQuotaLimited();

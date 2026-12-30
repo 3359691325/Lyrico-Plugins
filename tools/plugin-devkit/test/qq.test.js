@@ -362,13 +362,271 @@ test('QQ empty keyword short-circuits and empty results are negatively cached', 
   })).raw);
   assert.equal(first.length, 0);
   // ag-1 空结果 -> signed 被 skip-empty，client 空后不再打 web
-  assert.equal(calls, 2);
+  assert.equal(calls, 3);
 
   const second = JSON.parse((await runtime.call('searchSongs', {
     keyword: 'NoResult', page: 99, pageSize: 5, metadata: false, config: {}
   })).raw);
   assert.equal(second.length, 0);
-  assert.equal(calls, 2);
+  assert.equal(calls, 3);
+});
+
+
+test('QQ session refresh sends numeric musicid + access_token/openid, respects fresh Cookie and per-credential fail cooldown', async () => {
+  const plugin = await loadPlugin(root);
+  const runtime = await createRuntime(plugin);
+
+  let now = 3_000_000_000;
+  vm.runInContext('Date', runtime.context).now = () => now;
+
+  const refreshCalls = [];
+  let shouldFailRefresh = true;
+  const searchHeaders = [];
+  runtime.context.Platform.http.postText = (url, body, options) => {
+    const parsed = JSON.parse(body);
+    if (parsed.req1 && parsed.req1.method === 'QQLogin') {
+      refreshCalls.push({ url, param: parsed.req1.param });
+      if (shouldFailRefresh) return JSON.stringify({ req1: { code: 10006, data: {} } });
+      return JSON.stringify({
+        req1: {
+          code: 0,
+          data: {
+            musickey: 'NEW_KEY_ABC',
+            access_token: 'NEW_AT_123',
+            openid: 'NEW_OID_456',
+            keyExpiresIn: 259200
+          }
+        }
+      });
+    }
+    searchHeaders.push({ commUin: parsed.comm && parsed.comm.uin, cookie: options && options.headers && options.headers.Cookie });
+    if (parsed.req_0) {
+      return JSON.stringify({
+        req_0: {
+          data: {
+            body: {
+              item_song: [{
+                id: 701, mid: 'song-mid-701', title: 'Session Song',
+                singer: [{ name: 'Artist' }],
+                album: { name: 'Album', mid: 'album-mid-701' },
+                time_public: '2026-01-01', interval: 180
+              }]
+            }
+          }
+        }
+      });
+    }
+    return JSON.stringify({ code: 0 });
+  };
+
+  // 1st cookie fails refresh -> enters cooldown for this cookie
+  const oldCookie = 'uin=o123456789; qm_keyst=OLD_KEY; psrf_qqaccess_token=OLD_AT; psrf_qqopenid=OLD_OID';
+  await runtime.call('searchSongs', { keyword: 'S1', page: 1, pageSize: 5, metadata: false, config: { cookie: oldCookie } });
+  assert.equal(refreshCalls.length, 1);
+  assert.equal(refreshCalls[0].param.musicid, 123456789);
+  assert.equal(typeof refreshCalls[0].param.musicid, 'number');
+  assert.equal(refreshCalls[0].param.access_token, 'OLD_AT');
+  assert.equal(refreshCalls[0].param.openid, 'OLD_OID');
+  assert.equal(searchHeaders[0].commUin, '123456789');
+
+  // Same cookie within 24h cooldown does not retry refresh
+  now += 60_000;
+  await runtime.call('searchSongs', { keyword: 'S2', page: 1, pageSize: 5, metadata: false, config: { cookie: oldCookie } });
+  assert.equal(refreshCalls.length, 1);
+
+  // Freshly pasted cookie for same uin bypasses old failure cooldown and succeeds
+  shouldFailRefresh = false;
+  const freshCookie = 'uin=o123456789; qm_keyst=FRESH_KEY; psrf_qqaccess_token=FRESH_AT; psrf_qqopenid=FRESH_OID';
+  await runtime.call('searchSongs', { keyword: 'S3', page: 1, pageSize: 5, metadata: false, config: { cookie: freshCookie } });
+  assert.equal(refreshCalls.length, 2);
+  assert.equal(refreshCalls[1].param.musickey, 'FRESH_KEY');
+  assert.match(searchHeaders[2].cookie, /qm_keyst=NEW_KEY_ABC/);
+  assert.match(searchHeaders[2].cookie, /psrf_qqaccess_token=NEW_AT_123/);
+
+  // Within remaining 3d - 24h window, does not refresh again
+  now += 3600_000;
+  await runtime.call('searchSongs', { keyword: 'S4', page: 1, pageSize: 5, metadata: false, config: { cookie: freshCookie } });
+  assert.equal(refreshCalls.length, 2);
+  assert.match(searchHeaders[3].cookie, /qm_keyst=NEW_KEY_ABC/);
+});
+
+test('QQ falls back to ag-1 when signed throws, skips ag-1 on non-2001 empty, and tries client after web empty', async () => {
+  const plugin = await loadPlugin(root);
+
+  // Case A: signed throws -> falls back to ag-1 (raw JSON response fallback)
+  const r1 = await createRuntime(plugin);
+  r1.context.Platform.http.postText = () => { throw new Error('signed network reset'); };
+  r1.context.Platform.http.postBytes = () => JSON.stringify({
+    code: 0,
+    req_0: {
+      data: {
+        body: {
+          item_song: [{
+            id: 801, mid: 'm801', title: 'Ag1 Hit',
+            singer: [{ name: 'Artist' }],
+            album: { name: 'Album', mid: 'a801' },
+            time_public: '2026-01-01', interval: 120
+          }]
+        }
+      }
+    }
+  });
+  const res1 = JSON.parse((await r1.call('searchSongs', { keyword: 'Ag1', page: 1, pageSize: 5, metadata: false, config: {} })).raw);
+  assert.equal(res1[0].id, '801');
+
+  // Case B: signed empty (non-2001) skips ag-1; web returns empty HTTP 200 -> falls back to client
+  const r2 = await createRuntime(plugin);
+  let ag1Called = false;
+  let webCalled = false;
+  let clientCalled = false;
+  r2.context.Platform.http.postText = () => JSON.stringify({ code: 0, req_0: { code: 0, data: { body: { item_song: [] } } } });
+  r2.context.Platform.http.postBytes = () => { ag1Called = true; throw new Error('should not call ag-1'); };
+  r2.context.Platform.http.getText = (url) => {
+    if (url.includes('search_for_qq_cp')) {
+      webCalled = true;
+      return JSON.stringify({ code: 0, data: { song: { list: [] } } });
+    }
+    clientCalled = true;
+    return JSON.stringify({
+      code: 0,
+      data: {
+        song: {
+          list: [{
+            id: 802, mid: 'm802', title: 'Client Hit',
+            singer: [{ name: 'Artist' }],
+            album: { name: 'Album', mid: 'a802' },
+            time_public: '2026-01-01', interval: 120
+          }]
+        }
+      }
+    });
+  };
+  const res2 = JSON.parse((await r2.call('searchSongs', { keyword: 'FallbackClient', page: 1, pageSize: 5, metadata: false, config: {} })).raw);
+  assert.equal(res2[0].id, '802');
+  assert.equal(ag1Called, false);
+  assert.equal(webCalled, true);
+  assert.equal(clientCalled, true);
+});
+
+test('QQ metadata_details is off by default, honors truthy flags, sends session Cookie, and skips network during 2001 cooldown', async () => {
+  const plugin = await loadPlugin(root);
+  const runtime = await createRuntime(plugin);
+  const metadataCalls = [];
+
+  runtime.context.Platform.http.postText = (url, body, options) => {
+    const req = JSON.parse(body);
+    if (req.req1) return JSON.stringify({ req1: { code: -1 } });
+    if (req.req_0) {
+      return JSON.stringify({
+        req_0: {
+          data: {
+            body: {
+              item_song: [{
+                id: 901, mid: 'm901', title: 'Meta Test',
+                singer: [{ name: 'Artist' }],
+                album: { name: 'Album', mid: 'a901' },
+                time_public: '2026-01-01', interval: 180
+              }]
+            }
+          }
+        }
+      });
+    }
+    metadataCalls.push({ commUin: req.comm && req.comm.uin, cookie: options && options.headers && options.headers.Cookie });
+    return JSON.stringify({
+      code: 0,
+      s0: { code: 0, data: { info: { genre: { content: [{ value: 'Pop' }] } } } },
+      a0: { code: 0, data: { singer: { singerList: [{ name: 'AA' }] } } }
+    });
+  };
+
+  // Default empty config -> no metadata request
+  await runtime.call('searchSongs', { keyword: 'MetaOff', page: 1, pageSize: 5, config: {} });
+  assert.equal(metadataCalls.length, 0);
+
+  // metadata_details="1" with cookie -> metadata request includes uin + Cookie
+  const cookie = 'uin=o98765; qm_keyst=KEY98765';
+  const songs = JSON.parse((await runtime.call('searchSongs', {
+    keyword: 'MetaOn', page: 1, pageSize: 5, config: { metadata_details: '1', cookie }
+  })).raw);
+  assert.equal(metadataCalls.length, 1);
+  assert.equal(metadataCalls[0].commUin, '98765');
+  assert.equal(metadataCalls[0].cookie, cookie);
+  assert.equal(songs[0].fields.genre, 'Pop');
+  assert.equal(songs[0].fields.album_artist, 'AA');
+});
+
+test('QQ result cache key separates cover_size and separator, and 6s search budget skips to client', async () => {
+  const plugin = await loadPlugin(root);
+  const runtime = await createRuntime(plugin);
+
+  let now = 4_000_000;
+  vm.runInContext('Date', runtime.context).now = () => now;
+
+  let searchCalls = 0;
+  runtime.context.Platform.http.postText = () => {
+    searchCalls++;
+    return JSON.stringify({
+      req_0: {
+        data: {
+          body: {
+            item_song: [{
+              id: 951, mid: 'm951', title: 'Cache Key Song',
+              singer: [{ name: 'A' }, { name: 'B' }],
+              album: { name: 'Album', mid: 'a951' },
+              time_public: '2026-01-01', interval: 120
+            }]
+          }
+        }
+      }
+    });
+  };
+
+  const s500 = JSON.parse((await runtime.call('searchSongs', {
+    keyword: 'Same', page: 1, pageSize: 5, separator: '/', metadata: false, config: { cover_size: '500' }
+  })).raw);
+  const s1200 = JSON.parse((await runtime.call('searchSongs', {
+    keyword: 'Same', page: 1, pageSize: 5, separator: ' & ', metadata: false, config: { cover_size: '1200' }
+  })).raw);
+  assert.equal(searchCalls, 2);
+  assert.match(s500[0].picUrl, /T002R500x500M000a951\.jpg$/);
+  assert.equal(s500[0].artist, 'A/B');
+  assert.match(s1200[0].picUrl, /T002R1200x1200M000a951\.jpg$/);
+  assert.equal(s1200[0].artist, 'A & B');
+
+  // Budget test: signed burns > 6000ms and throws -> ag-1 & web skipped, goes straight to client
+  const rBudget = await createRuntime(plugin);
+  let bNow = 5_000_000;
+  vm.runInContext('Date', rBudget.context).now = () => bNow;
+  let ag1BudgetCalls = 0;
+  let webBudgetCalls = 0;
+  let clientBudgetCalls = 0;
+  rBudget.context.Platform.http.postText = () => { bNow += 6500; throw new Error('slow signed'); };
+  rBudget.context.Platform.http.postBytes = () => { ag1BudgetCalls++; throw new Error('should skip'); };
+  rBudget.context.Platform.http.getText = (url) => {
+    if (url.includes('search_for_qq_cp')) { webBudgetCalls++; throw new Error('should skip'); }
+    clientBudgetCalls++;
+    return JSON.stringify({
+      code: 0,
+      data: {
+        song: {
+          list: [{
+            id: 952, mid: 'm952', title: 'Budget Client',
+            singer: [{ name: 'Artist' }],
+            album: { name: 'Album', mid: 'a952' },
+            time_public: '2026-01-01', interval: 120
+          }]
+        }
+      }
+    });
+  };
+  const bSongs = JSON.parse((await rBudget.call('searchSongs', {
+    keyword: 'Budget', page: 1, pageSize: 5, metadata: false, config: {}
+  })).raw);
+  assert.equal(bSongs[0].id, '952');
+  assert.equal(ag1BudgetCalls, 0);
+  assert.equal(webBudgetCalls, 0);
+  assert.equal(clientBudgetCalls, 1);
 });
 
 async function getLyrics(data) {

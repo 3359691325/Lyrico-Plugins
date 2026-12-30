@@ -42,6 +42,17 @@ let sessionAccessToken = "";
 let sessionOpenid = "";
 let sessionCacheTagValue = "0";
 let lastRefreshFailAt = 0;
+let lastRefreshFailSig = "";
+
+function simpleHash(text) {
+  let h = 2166136261;
+  const s = String(text || "");
+  for (let i = 0; i < s.length; i++) {
+    h ^= s.charCodeAt(i);
+    h = Math.imul(h, 16777619);
+  }
+  return (h >>> 0).toString(36);
+}
 
 function cookieUin(cookie) {
   const matched = /(?:^|;\s*)uin=o?(\d+)/i.exec(cookie || "");
@@ -92,6 +103,8 @@ function replaceCookieKey(cookie, key) {
   return out.join("; ");
 }
 
+let currentConfigCookieSig = "";
+
 function loadSessionCache() {
   try {
     const raw = Platform.cache && Platform.cache.get(SESSION_CACHE_KEY);
@@ -100,16 +113,17 @@ function loadSessionCache() {
     if (parts.length < 3) return null;
     return {
       uin: parts[0], key: parts[1], until: Number(parts[2]) || 0,
-      accessToken: parts[3] || "", openid: parts[4] || ""
+      accessToken: parts[3] || "", openid: parts[4] || "",
+      sourceSig: parts[5] || ""
     };
   } catch (_) { return null; }
 }
 
-function saveSessionCache(uin, key, until, accessToken, openid) {
+function saveSessionCache(uin, key, until, accessToken, openid, sourceSig) {
   try {
     if (Platform.cache) {
       Platform.cache.set(SESSION_CACHE_KEY,
-        uin + "|" + key + "|" + String(until) + "|" + (accessToken || "") + "|" + (openid || ""),
+        uin + "|" + key + "|" + String(until) + "|" + (accessToken || "") + "|" + (openid || "") + "|" + (sourceSig || ""),
         60 * 24 * 3600 * 1000);
     }
   } catch (_) {}
@@ -118,16 +132,18 @@ function saveSessionCache(uin, key, until, accessToken, openid) {
 export function configureSession(config) {
   const cfg = config || {};
   let cookie = String(cfg.cookie == null ? "" : cfg.cookie).trim();
+  const configSig = cookie ? simpleHash(cookie) : "";
   let uin = String(cfg.uin == null ? "" : cfg.uin).trim();
   if (!uin && cookie) uin = cookieUin(cookie);
   uin = uin.replace(/\D/g, "");
   let key = cookie ? cookieKey(cookie) : "";
   let accessToken = cookie ? cookieField(cookie, "psrf_qqaccess_token") : "";
   let openid = cookie ? cookieField(cookie, "psrf_qqopenid") : "";
-  // 用缓存里刷新到的新凭据覆盖设置里的旧值（设置面板存不住时也能续期）。
-  // 缓存 key 即使过了 until 也优先用它——它总比设置里那份更年轻。
+  // 只有设置面板里的原始 Cookie 未变化（或旧缓存无签名）时，才用缓存里续期的新凭据覆盖旧值；
+  // 用户刚粘贴了新 Cookie 时优先采用新值，避免被过期旧缓存覆盖回去。
   const stored = loadSessionCache();
-  if (uin && stored && stored.uin === uin) {
+  const canApplyCache = !stored || !stored.sourceSig || !configSig || stored.sourceSig === configSig;
+  if (uin && stored && stored.uin === uin && canApplyCache) {
     if (stored.key) {
       key = stored.key;
       cookie = replaceCookieKey(cookie, key);
@@ -138,6 +154,7 @@ export function configureSession(config) {
     }
     if (stored.openid) openid = stored.openid;
   }
+  currentConfigCookieSig = configSig;
   sessionCookie = cookie;
   sessionUin = uin;
   sessionKey = key;
@@ -165,14 +182,16 @@ export function sessionCacheTag() {
 }
 
 // 用现有 musickey 调 QQConnectLogin.LoginServer/QQLogin 换一个新的 musickey（滑动续期）。
-// 24h 刷新一次；失败不打断搜索，1h 后再试。
+// 24h 刷新一次；失败不打断搜索，同一份凭据 24h 后再试。
 export function refreshSessionIfNeeded() {
   const now = Date.now();
   if (!sessionUin) return false;
   if (!sessionKey && !(sessionAccessToken && sessionOpenid)) return false;
   const stored = loadSessionCache();
-  if (stored && stored.uin === sessionUin && stored.until > now + SESSION_REFRESH_MS) return false;
-  if (lastRefreshFailAt && (now - lastRefreshFailAt) < SESSION_FAIL_COOLDOWN_MS) return false;
+  const cacheMatchesConfig = !stored || !stored.sourceSig || !currentConfigCookieSig || stored.sourceSig === currentConfigCookieSig;
+  if (stored && stored.uin === sessionUin && cacheMatchesConfig && stored.until > now + SESSION_REFRESH_MS) return false;
+  const failSig = sessionUin + "|" + currentConfigCookieSig;
+  if (lastRefreshFailAt && lastRefreshFailSig === failSig && (now - lastRefreshFailAt) < SESSION_FAIL_COOLDOWN_MS) return false;
   try {
     // musicid 必须是数字（传字符串会 10006）；musickey 过期时用 access_token + openid 也能换票
     const param = { expired_in: 7776000, musicid: Number(sessionUin) };
@@ -204,25 +223,29 @@ export function refreshSessionIfNeeded() {
       if (data.openid) sessionOpenid = String(data.openid);
       // 服务端给出的有效期（实测 keyExpiresIn=259200，3 天）
       const expiresSec = Number(data.keyExpiresIn) || 259200;
-      saveSessionCache(sessionUin, sessionKey, now + expiresSec * 1000, sessionAccessToken, sessionOpenid);
+      saveSessionCache(sessionUin, sessionKey, now + expiresSec * 1000, sessionAccessToken, sessionOpenid, currentConfigCookieSig);
+      lastRefreshFailAt = 0;
+      lastRefreshFailSig = "";
       Platform.log.warn("QQ", "session refresh ok uin=" + sessionUin.substring(0, 2) + "*** expiresH=" + Math.round(expiresSec / 3600));
       return true;
     }
     lastRefreshFailAt = now;
+    lastRefreshFailSig = failSig;
     Platform.log.warn("QQ", "session refresh failed code=" + ((res && res.req1 && res.req1.code) || "?") + " (Cookie 可能已失效，请重新获取)");
     return false;
   } catch (error) {
     lastRefreshFailAt = now;
+    lastRefreshFailSig = failSig;
     Platform.log.warn("QQ", "session refresh error: " + String(error && error.message ? error.message : error).slice(0, 120));
     return false;
   }
 }
 
-function desktopComm() {
+export function desktopComm() {
   return sessionUin ? Object.assign({}, QQ_DESKTOP_COMM, { uin: sessionUin }) : QQ_DESKTOP_COMM;
 }
 
-function sessionHeaders(headers) {
+export function sessionHeaders(headers) {
   return sessionCookie ? Object.assign({}, headers, { "Cookie": sessionCookie }) : headers;
 }
 
